@@ -1,0 +1,7 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+# Built from src-tauri/helper/helper.swift by build.rs
+src-tauri/binaries/
+.DS_Store

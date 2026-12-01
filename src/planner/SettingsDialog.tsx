@@ -1,0 +1,263 @@
+import { useState } from "react";
+import { api } from "../api";
+import { parseTimeInput, toTimeInput } from "../lib/time";
+import type { AppView, Settings } from "../types";
+import { CalendarSettings } from "./CalendarSettings";
+import { Modal } from "./Dialogs";
+
+/** The names of the days in this computer's language, 0 = Sunday. */
+const DAY_NAMES = Array.from({ length: 7 }, (_, day) =>
+  // 1 February 2026 is a Sunday.
+  new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(2026, 1, 1 + day, 12)),
+);
+
+/** A switch for one part of PlanMinder, with what it does. */
+function Feature(props: { checked: boolean; disabled?: boolean; title: string; help: string; onChange: (on: boolean) => void }) {
+  return (
+    <label className="check feature">
+      <input
+        type="checkbox"
+        checked={props.checked}
+        disabled={props.disabled}
+        onChange={(event) => props.onChange(event.target.checked)}
+      />
+      <span>
+        {props.title}
+        <span className="help">{props.help}</span>
+      </span>
+    </label>
+  );
+}
+
+export function SettingsDialog(props: {
+  view: AppView;
+  onClose: () => void;
+  onSave: (settings: Settings) => Promise<void>;
+  onRefresh: () => Promise<void>;
+}) {
+  const { runtime } = props.view;
+  const [draft, setDraft] = useState<Settings>(props.view.settings);
+
+  const set = (patch: Partial<Settings>) => setDraft({ ...draft, ...patch });
+  const number = (value: string, fallback: number) =>
+    Number.isFinite(Number(value)) && value !== "" ? Number(value) : fallback;
+
+  const save = async () => {
+    // The registration IDs are saved by the Connect buttons, and kept
+    // meetings by "Keep it", not by this form: the copies this form opened
+    // with must not overwrite them.
+    const { googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays } = props.view.settings;
+    await props.onSave({ ...draft, googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays });
+    props.onClose();
+  };
+
+  // The days in the order of the week as the user has it.
+  const days = Array.from({ length: 7 }, (_, i) => (draft.weekStartsOn + i) % 7);
+  const toggleDay = (day: number, on: boolean) =>
+    set({ workingDays: on ? [...draft.workingDays, day].sort() : draft.workingDays.filter((d) => d !== day) });
+
+  return (
+    <Modal title="Settings" onClose={props.onClose} wide>
+      <form
+        className="form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h3>Features</h3>
+        <p className="help">The planner and its rings are always on. Switch on what else you want.</p>
+        <Feature
+          checked={draft.calendarSync}
+          title="Calendars"
+          help="Sign in to Google or Microsoft 365, and your meetings are filled into the timetable and ring like any block."
+          onChange={(calendarSync) => set({ calendarSync })}
+        />
+        <Feature
+          checked={draft.calendarSync && draft.holidayCheck}
+          disabled={!draft.calendarSync}
+          title="Meetings on holidays"
+          help="Points out meetings that fall on a public holiday in your calendars, and suggests free times to move them to."
+          onChange={(holidayCheck) => set({ holidayCheck })}
+        />
+        <Feature
+          checked={draft.travel}
+          title="Places and travel time"
+          help="Items and blocks get a place. When two blocks in a row are at different places, PlanMinder suggests travel time and rings early, as “Time to leave”."
+          onChange={(travel) => set({ travel })}
+        />
+
+        <h3>Ringing</h3>
+        <div className="row">
+          <label className="field">
+            <span className="label">Ring before the start (minutes)</span>
+            <input type="number" min={0} max={30} value={draft.ringLeadMin} onChange={(e) => set({ ringLeadMin: number(e.target.value, 0) })} />
+            <span className="help">0 rings exactly when a block starts.</span>
+          </label>
+          <label className="field">
+            <span className="label">Ring for (seconds)</span>
+            <input type="number" min={10} max={300} value={draft.ringSeconds} onChange={(e) => set({ ringSeconds: number(e.target.value, 45) })} />
+            <span className="help">Then it stops by itself.</span>
+          </label>
+        </div>
+        <div className="row">
+          <label className="field">
+            <span className="label">If unanswered, ring again after (minutes)</span>
+            <input type="number" min={1} max={30} value={draft.reRingMin} onChange={(e) => set({ reRingMin: number(e.target.value, 2) })} />
+          </label>
+          <label className="field">
+            <span className="label">Rings before a block counts as missed</span>
+            <input type="number" min={1} max={10} value={draft.maxRings} onChange={(e) => set({ maxRings: number(e.target.value, 3) })} />
+          </label>
+        </div>
+        <div className="row center">
+          <label className="check">
+            <input type="checkbox" checked={draft.sound} onChange={(e) => set({ sound: e.target.checked })} />
+            <span>Play a ringtone</span>
+          </label>
+          <button type="button" className="ghost-button" onClick={() => void api.testRing()}>
+            Test ring
+          </button>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={draft.quietHours} onChange={(e) => set({ quietHours: e.target.checked })} />
+          <span>
+            Quiet hours: nothing rings
+            <span className="help">
+              A block that starts in quiet hours begins without a ring, and a notification says so. macOS holds
+              notifications back by itself while a Focus such as Do Not Disturb is on.
+            </span>
+          </span>
+        </label>
+        {draft.quietHours && (
+          <div className="row">
+            <label className="field">
+              <span className="label">From</span>
+              <input
+                type="time"
+                value={toTimeInput(draft.quietStartMin)}
+                onChange={(e) => set({ quietStartMin: parseTimeInput(e.target.value) ?? draft.quietStartMin })}
+              />
+            </label>
+            <label className="field">
+              <span className="label">Until</span>
+              <input
+                type="time"
+                value={toTimeInput(draft.quietEndMin)}
+                onChange={(e) => set({ quietEndMin: parseTimeInput(e.target.value) ?? draft.quietEndMin })}
+              />
+            </label>
+          </div>
+        )}
+
+        <h3>Week</h3>
+        <label className="field narrow-select">
+          <span className="label">The week starts on</span>
+          <select value={draft.weekStartsOn} onChange={(e) => set({ weekStartsOn: Number(e.target.value) })}>
+            <option value={1}>Monday</option>
+            <option value={0}>Sunday</option>
+          </select>
+        </label>
+        <div className="field">
+          <span className="label">Working days</span>
+          <div className="day-picks">
+            {days.map((day) => (
+              <label key={day} className="check day-pick">
+                <input type="checkbox" checked={draft.workingDays.includes(day)} onChange={(e) => toggleDay(day, e.target.checked)} />
+                <span>{DAY_NAMES[day]}</span>
+              </label>
+            ))}
+          </div>
+          <span className="help">A meeting on a holiday is only suggested to move to a working day.</span>
+        </div>
+
+        {draft.calendarSync && (
+          <>
+            <h3>Calendars</h3>
+            <div className="row">
+              <label className="field">
+                <span className="label">Fill in meetings for (days)</span>
+                <input type="number" min={1} max={60} value={draft.fillDays} onChange={(e) => set({ fillDays: number(e.target.value, 14) })} />
+                <span className="help">Today and the days after it, 1 to 60.</span>
+              </label>
+              <label className="field">
+                <span className="label">Read calendars every (minutes)</span>
+                <input type="number" min={5} max={60} value={draft.syncEveryMin} onChange={(e) => set({ syncEveryMin: number(e.target.value, 10) })} />
+                <span className="help">5 to 60. Sync now in the account below reads them at once.</span>
+              </label>
+            </div>
+            <CalendarSettings view={props.view} onRefresh={props.onRefresh} />
+          </>
+        )}
+
+        {draft.calendarSync && draft.holidayCheck && (
+          <>
+            <h3>Meetings on holidays</h3>
+            <p className="help">
+              Add your country's holidays to the calendar you sign in with: in Outlook on the web, Calendar → Add
+              calendar → Holidays; in Google Calendar, Other calendars → + → Browse calendars of interest → Regional
+              holidays. PlanMinder finds such a calendar at the next sync and switches it on.
+            </p>
+            <label className="field narrow-select">
+              <span className="label">Look ahead (days)</span>
+              <input type="number" min={14} max={180} value={draft.lookAheadDays} onChange={(e) => set({ lookAheadDays: number(e.target.value, 60) })} />
+              <span className="help">How far ahead holidays and meetings are read, 14 to 180 days.</span>
+            </label>
+          </>
+        )}
+
+        {draft.travel && (
+          <>
+            <h3>Places and travel time</h3>
+            <label className="field">
+              <span className="label">Home, or where your day starts</span>
+              <input
+                value={draft.home}
+                maxLength={200}
+                placeholder="e.g. 12 Elm Road, Springfield"
+                onChange={(e) => set({ home: e.target.value })}
+              />
+              <span className="help">
+                Optional. With it, the first place of a day gets a suggestion too, and a place given only by name is
+                searched for near here.
+              </span>
+            </label>
+            <label className="field narrow-select">
+              <span className="label">How you get around</span>
+              <select value={draft.travelMode} onChange={(e) => set({ travelMode: e.target.value as Settings["travelMode"] })}>
+                <option value="driving">By car</option>
+                <option value="walking">On foot</option>
+                <option value="transit">By public transport</option>
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={draft.travelLookup} onChange={(e) => set({ travelLookup: e.target.checked })} />
+              <span>
+                Look travel times up with Apple Maps
+                <span className="help">
+                  <strong>This sends places to Apple.</strong> For each trip, the two places as written in the blocks or
+                  calendar events, and the address above if there is one, go to Apple's maps service. Nothing else from
+                  your plan is sent, and an answer is remembered, so the same trip is not asked about again. Switched
+                  off, you enter travel times yourself.
+                  {!runtime.mapsSupported && " Lookups need the macOS app; here you enter travel times yourself."}
+                </span>
+              </span>
+            </label>
+          </>
+        )}
+
+        <footer className="modal-foot">
+          <span />
+          <span className="foot-right">
+            <button type="button" className="ghost-button" onClick={props.onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="primary-button">
+              Save
+            </button>
+          </span>
+        </footer>
+      </form>
+    </Modal>
+  );
+}

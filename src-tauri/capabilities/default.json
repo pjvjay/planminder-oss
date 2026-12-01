@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the planner window and the ring window may do: call PlanMinder's own commands and listen for its events.",
+  "windows": ["main", "ring"],
+  "permissions": ["core:default"]
+}

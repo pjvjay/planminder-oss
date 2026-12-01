@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/planminder-helper"]
+  }
+}
