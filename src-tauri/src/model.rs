@@ -302,6 +302,12 @@ pub struct Settings {
     /// Look travel times up with the Mac's maps service. The two addresses of
     /// a trip are sent to Apple for that.
     pub travel_lookup: bool,
+
+    // Buzz.
+    /// While a block is in progress, show it as the user's Buzz status.
+    pub buzz: bool,
+    /// Show the block's name in that status; otherwise it says "Busy".
+    pub buzz_names: bool,
 }
 
 impl Default for Settings {
@@ -331,6 +337,9 @@ impl Default for Settings {
             home: String::new(),
             travel_mode: TravelMode::Driving,
             travel_lookup: true,
+            // Off until the user switches it on: a status is seen by others.
+            buzz: false,
+            buzz_names: true,
         }
     }
 }
@@ -847,6 +856,8 @@ mod tests {
     fn a_new_install_starts_with_every_feature_on_and_nothing_set_up() {
         let settings = Settings::default();
         assert!(settings.calendar_sync && settings.holiday_check && settings.travel);
+        // Nothing is shown to others until the user says so.
+        assert!(!settings.buzz && settings.buzz_names);
         assert!(!settings.set_up);
         assert_eq!(settings.working_days, vec![1, 2, 3, 4, 5]);
         assert!(AppState::default().activities.is_empty());

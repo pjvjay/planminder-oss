@@ -144,6 +144,8 @@ function previewApi(): Api {
     home: "",
     travelMode: "driving",
     travelLookup: true,
+    buzz: false,
+    buzzNames: true,
   };
   let calendars: CalendarSource[] = [];
   let holidays: Holiday[] = [];
@@ -309,6 +311,9 @@ function previewApi(): Api {
           pausedUntil,
           quietNow: false,
           mapsSupported: false,
+          buzzCli: false,
+          buzzShowing: null,
+          buzzProblem: settings.buzz ? "The buzz command only runs inside the PlanMinder app." : null,
           signingIn: null,
           signInError: null,
           syncing: false,

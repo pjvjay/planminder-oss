@@ -11,6 +11,9 @@ const DAY_NAMES = Array.from({ length: 7 }, (_, day) =>
   new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(new Date(2026, 1, 1 + day, 12)),
 );
 
+/** What the user runs once, in their own Terminal, so the buzz command may act for them. */
+const PAIR_BUZZ = "buzz auth desktop pair";
+
 /** A switch for one part of PlanMinder, with what it does. */
 function Feature(props: { checked: boolean; disabled?: boolean; title: string; help: string; onChange: (on: boolean) => void }) {
   return (
@@ -37,6 +40,17 @@ export function SettingsDialog(props: {
 }) {
   const { runtime } = props.view;
   const [draft, setDraft] = useState<Settings>(props.view.settings);
+  const [copied, setCopied] = useState(false);
+
+  const copyPair = async () => {
+    try {
+      await navigator.clipboard.writeText(PAIR_BUZZ);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   const set = (patch: Partial<Settings>) => setDraft({ ...draft, ...patch });
   const number = (value: string, fallback: number) =>
@@ -85,6 +99,12 @@ export function SettingsDialog(props: {
           title="Places and travel time"
           help="Items and blocks get a place. When two blocks in a row are at different places, PlanMinder suggests travel time and rings early, as “Time to leave”."
           onChange={(travel) => set({ travel })}
+        />
+        <Feature
+          checked={draft.buzz}
+          title="Buzz status"
+          help="While a block is in progress, your Buzz status shows it, such as “🏋️ Workout until 18:00”, and clears at its end. Everyone in your Buzz community can see it."
+          onChange={(buzz) => set({ buzz })}
         />
 
         <h3>Ringing</h3>
@@ -243,6 +263,45 @@ export function SettingsDialog(props: {
                 </span>
               </span>
             </label>
+          </>
+        )}
+
+        {draft.buzz && (
+          <>
+            <h3>Buzz status</h3>
+            <p className="help">
+              When you answer a block or start it, PlanMinder sets your status in Buzz with its emoji and end time, and
+              Buzz clears it when the block ends, even if PlanMinder is not running then. Ending a block early clears
+              it. Meetings from your calendars always show as “📅 In a meeting”, without their titles.
+            </p>
+            <label className="check">
+              <input type="checkbox" checked={draft.buzzNames} onChange={(e) => set({ buzzNames: e.target.checked })} />
+              <span>
+                Show the block's name
+                <span className="help">Switched off, your status only says “Busy until …”.</span>
+              </span>
+            </label>
+            <div className="permission">
+              <p>
+                <strong>
+                  {!runtime.buzzCli
+                    ? "The buzz command was not found."
+                    : runtime.buzzShowing
+                      ? `Your Buzz status now: ${runtime.buzzShowing}`
+                      : "Buzz is ready; your status changes when a block starts."}
+                </strong>{" "}
+                PlanMinder sets the status with the buzz command that comes with Buzz desktop (buzz.xyz), acting as
+                you. It never holds your Buzz key. Pair the command with Buzz desktop once: run this in Terminal and
+                approve it in Buzz.
+              </p>
+              <div className="command">
+                <code>{PAIR_BUZZ}</code>
+                <button type="button" className="ghost-button" onClick={() => void copyPair()}>
+                  {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+              {runtime.buzzProblem && <p className="problem">{runtime.buzzProblem}</p>}
+            </div>
           </>
         )}
 

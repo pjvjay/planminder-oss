@@ -1,5 +1,6 @@
 //! The scheduler's decisions, kept free of windows, clocks and files so they
-//! can be tested: when a block rings, and what an answer does.
+//! can be tested: when a block rings, what an answer does, and what the
+//! user's Buzz status should say.
 //!
 //! `main.rs` calls [`tick`] once a second and carries out the [`Effect`]s.
 
@@ -100,6 +101,35 @@ pub fn current_block<'a>(blocks: impl Iterator<Item = &'a Block>) -> Option<&'a 
     blocks.max_by_key(|b| (b.start_min, !b.from_calendar()))
 }
 
+/// What the user's Buzz status says while a block is in progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuzzStatus {
+    pub emoji: String,
+    pub text: String,
+    /// Epoch seconds when Buzz clears it by itself: the block's end.
+    pub until: i64,
+}
+
+/// Retry a status that could not be set after this long, unless it changes first.
+const BUZZ_RETRY_SECONDS: i64 = 5 * 60;
+/// Longest block name put into a status.
+const BUZZ_NAME_CHARS: usize = 60;
+
+/// Keeping the Buzz status in step with the plan.
+#[derive(Debug, Default)]
+pub struct BuzzSync {
+    /// What was last set successfully (`None`: nothing, or cleared).
+    pub published: Option<BuzzStatus>,
+    /// What was last asked for, whether or not it worked.
+    pub attempted: Option<Option<BuzzStatus>>,
+    /// A request is running on another thread.
+    pub busy: bool,
+    /// After a failure, not tried again before this time unless the status changes.
+    pub retry_at: i64,
+    /// Why the last request failed, for the settings.
+    pub problem: Option<String>,
+}
+
 /// State that lives only while the app runs.
 #[derive(Debug, Default)]
 pub struct Runtime {
@@ -107,6 +137,7 @@ pub struct Runtime {
     pub ring_seq: u64,
     /// The pause switch: no rings until this time.
     pub paused_until: Option<i64>,
+    pub buzz: BuzzSync,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +149,9 @@ pub enum Effect {
     /// Post an operating-system notification. Used where a ring would be
     /// wrong (quiet hours, an item that starts quietly).
     Notify { title: String, body: String },
+    /// Set the user's Buzz status to this, or clear it (`None`), then call
+    /// [`buzz_finished`].
+    BuzzStatus(Option<BuzzStatus>),
 }
 
 #[derive(Default)]
@@ -286,7 +320,7 @@ pub fn tick(state: &mut AppState, rt: &mut Runtime, clock: &Clock) -> Vec<Effect
                 };
                 fx.push(Effect::Notify { title: format!("{} {}", rules.emoji, rules.title).trim().to_string(), body });
                 fx.push(Effect::Save);
-                return finish_tick(rt, clock, fx);
+                return finish_tick(state, rt, clock, fx);
             }
             block.ring_count += 1;
             block.next_ring_at = None;
@@ -311,16 +345,77 @@ pub fn tick(state: &mut AppState, rt: &mut Runtime, clock: &Clock) -> Vec<Effect
         }
     }
 
-    finish_tick(rt, clock, fx)
+    finish_tick(state, rt, clock, fx)
 }
 
-/// The last step of a tick: a pause that has run out is cleared.
-fn finish_tick(rt: &mut Runtime, clock: &Clock, mut fx: Effects) -> Vec<Effect> {
+/// The last step of a tick: a pause that has run out is cleared, and the Buzz
+/// status follows the block in progress.
+fn finish_tick(state: &AppState, rt: &mut Runtime, clock: &Clock, mut fx: Effects) -> Vec<Effect> {
     if rt.paused_until.is_some() && !paused(rt, clock) {
         rt.paused_until = None;
         fx.push(Effect::Save);
     }
+    if let Some(wanted) = buzz_request(state, rt, clock) {
+        fx.push(Effect::BuzzStatus(wanted));
+    }
     fx.0
+}
+
+/// What the Buzz status should say now: the block in progress (answered or
+/// started, and running at this moment), or nothing. A meeting from a
+/// calendar is "In a meeting": its title is not shared.
+pub fn buzz_status(state: &AppState, clock: &Clock) -> Option<BuzzStatus> {
+    if !state.settings.buzz {
+        return None;
+    }
+    let running = state.blocks.iter().filter(|b| {
+        b.status == Status::Active && b.date == clock.date && clock.start_of(b) <= clock.now && clock.now < clock.end_of(b)
+    });
+    let block = current_block(running)?;
+    let until = clock_text(block.end_min);
+    let (emoji, name) = if block.from_calendar() {
+        ("📅".to_string(), "In a meeting".to_string())
+    } else if state.settings.buzz_names {
+        let rules = state.resolve(block);
+        let name: String = rules.title.trim().chars().take(BUZZ_NAME_CHARS).collect();
+        (rules.emoji, if name.is_empty() { "Busy".to_string() } else { name })
+    } else {
+        (String::new(), "Busy".to_string())
+    };
+    Some(BuzzStatus { emoji, text: format!("{name} until {until}"), until: clock.end_of(block) })
+}
+
+/// The status to ask Buzz for now, if it differs from what Buzz shows. A
+/// status that has run out has been cleared by Buzz already. After a failure
+/// the same request waits [`BUZZ_RETRY_SECONDS`]; a different one goes at once.
+fn buzz_request(state: &AppState, rt: &mut Runtime, clock: &Clock) -> Option<Option<BuzzStatus>> {
+    let wanted = buzz_status(state, clock);
+    let showing = rt.buzz.published.clone().filter(|s| s.until > clock.now);
+    if wanted == showing || rt.buzz.busy {
+        return None;
+    }
+    let new_request = rt.buzz.attempted.as_ref() != Some(&wanted);
+    if !new_request && clock.now < rt.buzz.retry_at {
+        return None;
+    }
+    rt.buzz.busy = true;
+    rt.buzz.attempted = Some(wanted.clone());
+    Some(wanted)
+}
+
+/// The answer to an [`Effect::BuzzStatus`] request.
+pub fn buzz_finished(rt: &mut Runtime, clock: &Clock, asked: Option<BuzzStatus>, outcome: Result<(), String>) {
+    rt.buzz.busy = false;
+    match outcome {
+        Ok(()) => {
+            rt.buzz.published = asked;
+            rt.buzz.problem = None;
+        }
+        Err(problem) => {
+            rt.buzz.retry_at = clock.now + BUZZ_RETRY_SECONDS;
+            rt.buzz.problem = Some(problem);
+        }
+    }
 }
 
 /// Applies an answer from the ring window. Answers to a ring that is no
@@ -850,6 +945,99 @@ mod tests {
         assert_eq!(json["sound"], true);
         assert!(json["joinHost"].is_null());
         assert!(json["travelMin"].is_null() && json["place"].is_null());
+    }
+
+    fn buzz_on() -> (AppState, Runtime) {
+        let (mut state, rt) = planned();
+        state.settings.buzz = true;
+        (state, rt)
+    }
+
+    fn buzz_effects(fx: &[Effect]) -> Vec<Option<BuzzStatus>> {
+        fx.iter().filter_map(|e| if let Effect::BuzzStatus(s) = e { Some(s.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_buzz_status_shows_the_block_in_progress_until_its_end() {
+        let (mut state, mut rt) = buzz_on();
+        // Ringing is not yet doing it.
+        let fx = tick(&mut state, &mut rt, &at(9, 0, 0));
+        assert!(buzz_effects(&fx).is_empty());
+        answer(&mut state, &mut rt, &at(9, 0, 5));
+        let fx = tick(&mut state, &mut rt, &at(9, 0, 6));
+        let wanted = BuzzStatus { emoji: "🎯".into(), text: "Deep work until 10:00".into(), until: MIDNIGHT + 10 * 3600 };
+        assert_eq!(buzz_effects(&fx), [Some(wanted.clone())]);
+        // Asked once, not again while the request runs or after it worked.
+        assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 0, 7))).is_empty());
+        buzz_finished(&mut rt, &at(9, 0, 8), Some(wanted), Ok(()));
+        assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 30, 0))).is_empty());
+        // At its end Buzz clears it by itself: nothing to ask.
+        assert!(buzz_effects(&tick(&mut state, &mut rt, &at(10, 0, 0))).is_empty());
+        assert_eq!(state.blocks[0].status, Status::Done);
+    }
+
+    #[test]
+    fn ending_a_block_early_or_switching_buzz_off_clears_the_status() {
+        let (mut state, mut rt) = buzz_on();
+        block_action(&mut state, "b1", BlockAction::Start).unwrap();
+        let fx = tick(&mut state, &mut rt, &at(9, 5, 0));
+        let wanted = buzz_effects(&fx).pop().unwrap();
+        buzz_finished(&mut rt, &at(9, 5, 1), wanted, Ok(()));
+
+        block_action(&mut state, "b1", BlockAction::Done).unwrap();
+        assert_eq!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 20, 0))), [None]);
+        buzz_finished(&mut rt, &at(9, 20, 1), None, Ok(()));
+        assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 21, 0))).is_empty());
+
+        let (mut state, mut rt) = buzz_on();
+        block_action(&mut state, "b1", BlockAction::Start).unwrap();
+        let wanted = buzz_effects(&tick(&mut state, &mut rt, &at(9, 5, 0))).pop().unwrap();
+        buzz_finished(&mut rt, &at(9, 5, 1), wanted, Ok(()));
+        state.settings.buzz = false;
+        assert_eq!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 6, 0))), [None]);
+    }
+
+    #[test]
+    fn meetings_and_hidden_names_say_less() {
+        let (mut state, mut rt) = buzz_on();
+        let mut call = meeting("m1", 9 * 60, 9 * 60 + 30);
+        call.title = "Salary review with Sam".into();
+        call.status = Status::Active;
+        state.blocks = vec![call];
+        let fx = tick(&mut state, &mut rt, &at(9, 1, 0));
+        assert_eq!(
+            buzz_effects(&fx),
+            [Some(BuzzStatus { emoji: "📅".into(), text: "In a meeting until 09:30".into(), until: MIDNIGHT + 9 * 3600 + 1800 })]
+        );
+
+        let (mut state, _) = buzz_on();
+        state.settings.buzz_names = false;
+        state.blocks[0].status = Status::Active;
+        let status = buzz_status(&state, &at(9, 1, 0)).unwrap();
+        assert_eq!((status.emoji.as_str(), status.text.as_str()), ("", "Busy until 10:00"));
+        // Off: nothing, whatever runs.
+        state.settings.buzz = false;
+        assert_eq!(buzz_status(&state, &at(9, 1, 0)), None);
+    }
+
+    #[test]
+    fn a_status_that_could_not_be_set_is_tried_again_later_or_when_it_changes() {
+        let (mut state, mut rt) = buzz_on();
+        block_action(&mut state, "b1", BlockAction::Start).unwrap();
+        let wanted = buzz_effects(&tick(&mut state, &mut rt, &at(9, 0, 0))).pop().unwrap();
+        buzz_finished(&mut rt, &at(9, 0, 1), wanted, Err("not paired".into()));
+        assert_eq!(rt.buzz.problem.as_deref(), Some("not paired"));
+        assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 4, 59))).is_empty());
+        let again = buzz_effects(&tick(&mut state, &mut rt, &at(9, 5, 1))).pop().unwrap();
+        buzz_finished(&mut rt, &at(9, 5, 2), again, Err("not paired".into()));
+        // A different status goes at once.
+        state.activities.iter_mut().find(|a| a.id == "deep-work").unwrap().name = "Writing".into();
+        let fx = tick(&mut state, &mut rt, &at(9, 6, 0));
+        assert_eq!(buzz_effects(&fx).pop().flatten().map(|s| s.text), Some("Writing until 10:00".to_string()));
+        // Nothing reached Buzz, so when the block ends there is nothing to clear.
+        buzz_finished(&mut rt, &at(9, 6, 1), None, Err("not paired".into()));
+        block_action(&mut state, "b1", BlockAction::Done).unwrap();
+        assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 7, 0))).is_empty());
     }
 
     #[test]

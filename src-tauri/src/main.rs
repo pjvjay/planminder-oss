@@ -4,11 +4,13 @@
 //! This file is the app shell: windows, the menu-bar icon, the commands the
 //! two windows call, and the once-a-second scheduler loop. The decisions live
 //! in `engine.rs` (rings), `oauth.rs` (signing in to Google and Microsoft),
-//! `calendars.rs` (filling calendar events into the timetable, and holidays)
-//! and `travel.rs` (getting from one place to the next).
+//! `calendars.rs` (filling calendar events into the timetable, and holidays),
+//! `travel.rs` (getting from one place to the next) and `buzz.rs` (the
+//! user's Buzz status).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod buzz;
 mod calendars;
 mod engine;
 mod helper;
@@ -109,6 +111,12 @@ struct RuntimeView {
     quiet_now: bool,
     /// Whether travel times can be looked up in this build (macOS with the helper).
     maps_supported: bool,
+    /// The `buzz` command is installed.
+    buzz_cli: bool,
+    /// What the Buzz status says now, as PlanMinder set it.
+    buzz_showing: Option<String>,
+    /// Why the Buzz status could not be set last time.
+    buzz_problem: Option<String>,
     /// A sign-in that is waiting for the user in the browser.
     signing_in: Option<Provider>,
     /// Why the last sign-in did not work, and for which service.
@@ -155,6 +163,7 @@ fn carry_out(app: &AppHandle, shared: &Shared, effects: Vec<Effect>) {
         match effect {
             Effect::Save => save = true,
             Effect::RingChanged => ring_changed = true,
+            Effect::BuzzStatus(wanted) => publish_buzz_status(app.clone(), shared.clone(), wanted),
             Effect::Notify { title, body } => {
                 store::log(&shared.dir, &format!("notification: {title}"));
                 notify(app, shared, &title, &body);
@@ -178,6 +187,26 @@ fn carry_out(app: &AppHandle, shared: &Shared, effects: Vec<Effect>) {
     if save || ring_changed {
         let _ = app.emit("state-changed", ());
     }
+}
+
+/// Sets or clears the Buzz status on another thread, then tells the engine
+/// how it went. The log says that it happened, not what the status says.
+fn publish_buzz_status(app: AppHandle, shared: Shared, wanted: Option<engine::BuzzStatus>) {
+    std::thread::spawn(move || {
+        let outcome = match buzz::cli_path() {
+            Some(cli) => buzz::set_status(&cli, wanted.as_ref()),
+            None => Err("The buzz command was not found. Install Buzz desktop from buzz.xyz; its command comes with it.".into()),
+        };
+        match &outcome {
+            Ok(()) => store::log(&shared.dir, if wanted.is_some() { "buzz status set" } else { "buzz status cleared" }),
+            Err(problem) => store::log(&shared.dir, &format!("buzz status not changed: {problem}")),
+        }
+        {
+            let mut inner = shared.lock();
+            engine::buzz_finished(&mut inner.rt, &Clock::system(), wanted, outcome);
+        }
+        let _ = app.emit("state-changed", ());
+    });
 }
 
 /// Remembers which app the ring is about to interrupt.
@@ -450,6 +479,15 @@ fn get_state(shared: State<Shared>) -> AppView {
             paused_until,
             quiet_now: settings.in_quiet_hours(minute_now),
             maps_supported: helper::supported(),
+            buzz_cli: buzz::cli_path().is_some(),
+            buzz_showing: inner
+                .rt
+                .buzz
+                .published
+                .as_ref()
+                .filter(|s| s.until > clock.now)
+                .map(|s| format!("{} {}", s.emoji, s.text).trim().to_string()),
+            buzz_problem: inner.rt.buzz.problem.clone(),
             signing_in,
             sign_in_error,
             syncing,

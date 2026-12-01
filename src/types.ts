@@ -125,6 +125,10 @@ export interface Settings {
   travelMode: TravelMode;
   /** Look travel times up with Apple's maps service. */
   travelLookup: boolean;
+  /** While a block is in progress, show it as the user's Buzz status. */
+  buzz: boolean;
+  /** Show the block's name in that status; otherwise it says "Busy". */
+  buzzNames: boolean;
 }
 
 export interface RuntimeView {
@@ -136,6 +140,12 @@ export interface RuntimeView {
   quietNow: boolean;
   /** Travel times can be looked up in this build (macOS with the helper). */
   mapsSupported: boolean;
+  /** The `buzz` command is installed. */
+  buzzCli: boolean;
+  /** What the Buzz status says now, as PlanMinder set it. */
+  buzzShowing: string | null;
+  /** Why the Buzz status could not be set last time. */
+  buzzProblem: string | null;
   /** A sign-in that is waiting for the user in the browser. */
   signingIn: Provider | null;
   /** Why the last sign-in did not work: [service, reason]. */

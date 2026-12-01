@@ -13,7 +13,7 @@ of your day starts.
    block is marked missed. When the ring closes, the keyboard goes back to the
    app you were in.
 
-Three more parts can each be switched on or off in Settings → **Features**:
+Four more parts can each be switched on or off in Settings → **Features**:
 
 - **Calendars.** Sign in to Google or Microsoft 365, and your meetings appear
   in the timetable and ring like any other block, with a button that opens the
@@ -23,6 +23,9 @@ Three more parts can each be switched on or off in Settings → **Features**:
 - **Places and travel time.** Give items and blocks a place, and PlanMinder
   suggests travel time wherever two blocks in a row are somewhere different. A
   block with travel time rings early: "Time to leave".
+- **Buzz status.** While a block is in progress, your status in
+  [Buzz](https://buzz.xyz) shows it ("🏋️ Workout until 18:00") and clears at
+  its end. Off until you switch it on.
 
 PlanMinder never changes your calendars and never looks at your screen. The
 planner and rings send nothing anywhere; what the other parts send, and only
@@ -69,12 +72,13 @@ Everything is in **Settings**:
 
 | Section | What you can change |
 |---|---|
-| Features | Calendars, Meetings on holidays, Places and travel time: each on or off |
+| Features | Calendars, Meetings on holidays, Places and travel time, Buzz status: each on or off |
 | Ringing | How early it rings, for how long, how often it rings again, how many unanswered rings make a block missed, the ringtone, quiet hours |
 | Week | Whether the week starts on Monday or Sunday, and which days are working days |
 | Calendars | How many days of meetings are filled in (1 to 60, 14 by default), how often calendars are read (every 5 to 60 minutes, 10 by default), and the sign-ins |
 | Meetings on holidays | How far ahead holidays and meetings are read (14 to 180 days, 60 by default) |
 | Places and travel time | Your home address, how you get around, and whether Apple Maps is asked |
+| Buzz status | Whether the status shows the block's name or only "Busy" |
 
 Each prepared item has its own name, symbol, colour, usual length, weekly
 target, place, a note shown when it rings, and a choice to start quietly
@@ -230,6 +234,37 @@ moment it was looked up, by the way of travelling chosen in Settings; it does
 not know about rush hour at the time of the block. With lookups off, you enter
 the minutes yourself.
 
+## Buzz status
+
+[Buzz](https://github.com/block/buzz) is an open-source team workspace on the
+Nostr protocol. With **Buzz status** on, PlanMinder keeps your Buzz status in
+step with your day:
+
+- When you answer a block's ring, start it by hand, or it starts quietly, your
+  status becomes the block's emoji, name and end time: "🎯 Deep work until
+  10:30". Buzz clears it
+  at the block's end by itself, even if PlanMinder is not running then.
+- Ending or skipping a block early clears it. A block that is ringing, missed
+  or only planned does not change your status.
+- Meetings from your calendars always show as "📅 In a meeting until …",
+  without their titles. With **Show the block's name** off, your own blocks
+  show as "Busy until …".
+
+PlanMinder sets the status with the `buzz` command that comes with Buzz
+desktop, so it never holds your Nostr key: the command acts as you once it is
+paired with Buzz desktop. Pair it once in Terminal and approve the request in
+Buzz:
+
+```bash
+buzz auth desktop pair
+```
+
+The command is looked for in Buzz.app and on your PATH. It sets the status
+in the community that Buzz desktop pairs it with. If setting the status does
+not work (Buzz is not running, or the command is not paired), Settings → Buzz
+status says why, and PlanMinder tries again five minutes later or as soon as
+the status should change.
+
 ## What leaves your Mac
 
 | Part | What is sent, and where |
@@ -237,6 +272,7 @@ the minutes yourself.
 | Planner and rings | Nothing |
 | Calendars | Your sign-in, to Google (`accounts.google.com`, `oauth2.googleapis.com`) or Microsoft (`login.microsoftonline.com`), and requests to read your calendars (`www.googleapis.com`, `graph.microsoft.com`). Event descriptions and guest lists are never requested |
 | Places and travel time, with Apple Maps on | The two places of each trip, and your home address if set, to Apple's maps service |
+| Buzz status | Your status (the block's emoji, name or "Busy", and its end time) to your Buzz community, through the `buzz` command. Calendar meeting titles never go |
 
 | What | Where it is kept |
 |---|---|
@@ -252,12 +288,13 @@ copy beside your real one).
 
 | Path | What |
 |---|---|
-| `src-tauri/src/engine.rs` | When a block rings and what each answer does, pause and quiet hours. No windows or clocks inside, so it is unit-tested |
+| `src-tauri/src/engine.rs` | When a block rings and what each answer does, pause and quiet hours, and what the Buzz status should say. No windows or clocks inside, so it is unit-tested |
 | `src-tauri/src/oauth.rs` | Signing in to Google and Microsoft (browser, PKCE, tokens) |
 | `src-tauri/src/calendars.rs` | Reading calendars and events, merging them into the timetable, and the holidays and meetings of the coming weeks |
 | `src-tauri/src/travel.rs` | Which blocks need a trip, what is known about how long it takes, and the decision per block |
 | `src-tauri/src/http.rs`, `secrets.rs` | The one way out to the network (system `curl`) and the one way into the keychain |
 | `src-tauri/src/model.rs`, `store.rs` | What is stored, the settings and their limits, and the SQLite reading and writing |
+| `src-tauri/src/buzz.rs` | Running the `buzz` command to set or clear the status, and explaining a failure |
 | `src-tauri/src/helper.rs`, `helper/helper.swift` | The app in front (to hand the keyboard back after a ring) and Apple Maps travel times |
 | `src-tauri/src/main.rs` | Windows, menu-bar icon, commands, the once-a-second loop |
 | `src/planner/` | The planner window (React) |
@@ -278,7 +315,7 @@ pnpm test
 
 The Rust tests need no network and no accounts: sign-in and both calendar
 services are tested against canned replies and stand-in servers on local
-ports. One test touches the real keychain with a dummy item and is skipped
+ports, and the Buzz status against a stand-in `buzz` script. One test touches the real keychain with a dummy item and is skipped
 unless asked for: `cargo test keychain_round_trip -- --ignored`.
 
 `pnpm dev` opens the planner in a browser with a stand-in for the Rust side
