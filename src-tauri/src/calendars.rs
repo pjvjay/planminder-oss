@@ -456,8 +456,14 @@ fn default_color(provider: Provider) -> String {
     }
 }
 
+/// A block that has not begun: its start is still to come and it has not
+/// been started early (as "Leaving now" does) or marked done. A skipped one
+/// counts, and so does one whose rings went unanswered before its start: a
+/// calendar block is never deleted by hand, only marked skipped, so one left
+/// behind by its event or calendar could not be removed, and "Back to
+/// planned" would make it ring for a meeting that is no longer there.
 fn upcoming(block: &Block, now_date: &str, now_min: u32) -> bool {
-    block.status == Status::Planned && (block.date.as_str(), block.start_min) > (now_date, now_min)
+    !matches!(block.status, Status::Active | Status::Done) && (block.date.as_str(), block.start_min) > (now_date, now_min)
 }
 
 /// Removes the blocks of calendar `key` that have not started. What already
@@ -1020,6 +1026,66 @@ mod tests {
         assert_eq!(summary.removed, 1);
         let left: Vec<_> = state.blocks.iter().filter_map(|b| b.source_event.as_deref()).collect();
         assert_eq!(left, ["earlier", "running"]);
+    }
+
+    #[test]
+    fn a_skipped_meeting_goes_with_its_event_or_its_calendar() {
+        let fetched = vec![(
+            "microsoft:work".to_string(),
+            vec![event("morning", at(9, 0), at(10, 0)), event("skipped", at(15, 0), at(16, 0)), event("leaving", at(17, 0), at(18, 0))],
+        )];
+        let planned_and_skipped = || {
+            let mut state = state_with_work_calendar();
+            merge(&mut state, &fetched, &local(at(8, 0)));
+            // Deleting a calendar block marks it skipped.
+            state.delete_block("cal:microsoft:work:morning");
+            state.delete_block("cal:microsoft:work:skipped");
+            // "Leaving now" on its time-to-leave ring: under way before its start.
+            state.blocks.iter_mut().find(|b| b.source_event.as_deref() == Some("leaving")).unwrap().status = Status::Active;
+            state
+        };
+        let events = |state: &AppState| -> Vec<String> { state.blocks.iter().filter_map(|b| b.source_event.clone()).collect() };
+        let status = |state: &AppState, event: &str| state.blocks.iter().find(|b| b.source_event.as_deref() == Some(event)).unwrap().status;
+
+        // Still in the calendar at 11:30: the skips are kept.
+        let mut state = planned_and_skipped();
+        assert_eq!(merge(&mut state, &fetched, &local(at(11, 30))), Summary::default());
+        assert_eq!(status(&state, "morning"), Status::Skipped);
+        assert_eq!(status(&state, "skipped"), Status::Skipped);
+
+        // All three are cancelled. The skipped meeting still to come goes; the
+        // one whose time has passed and the one already begun stay.
+        let summary = merge(&mut state, &[("microsoft:work".to_string(), vec![])], &local(at(11, 30)));
+        assert_eq!(summary.removed, 1);
+        assert_eq!(events(&state), ["morning", "leaving"]);
+
+        // The calendar is switched off, or leaves the account.
+        let mut state = planned_and_skipped();
+        assert_eq!(drop_upcoming(&mut state, "microsoft:work", "2026-11-24", 11 * 60 + 30), 1);
+        assert_eq!(events(&state), ["morning", "leaving"]);
+
+        // The account is disconnected.
+        let mut state = planned_and_skipped();
+        forget_account(&mut state, Provider::Microsoft, "2026-11-24", 11 * 60 + 30);
+        assert_eq!(events(&state), ["morning", "leaving"]);
+
+        // The skip went with the block: read again, the meeting is planned.
+        state.calendars.push(source("microsoft:work", Provider::Microsoft));
+        merge(&mut state, &fetched, &local(at(11, 30)));
+        assert_eq!(status(&state, "skipped"), Status::Planned);
+        assert_eq!(status(&state, "morning"), Status::Skipped);
+
+        // At 15:00 sharp the skipped meeting has begun: it stays.
+        let mut state = planned_and_skipped();
+        assert_eq!(drop_upcoming(&mut state, "microsoft:work", "2026-11-24", 15 * 60), 0);
+
+        // Before its start, a meeting marked done stays; one whose rings went
+        // unanswered (a time-to-leave ring) goes like a skipped one.
+        let mut state = planned_and_skipped();
+        state.blocks.iter_mut().find(|b| b.source_event.as_deref() == Some("leaving")).unwrap().status = Status::Done;
+        state.blocks.iter_mut().find(|b| b.source_event.as_deref() == Some("skipped")).unwrap().status = Status::Missed;
+        assert_eq!(drop_upcoming(&mut state, "microsoft:work", "2026-11-24", 11 * 60 + 30), 1);
+        assert_eq!(events(&state), ["morning", "leaving"]);
     }
 
     #[test]

@@ -125,7 +125,11 @@ password. It only reads: it cannot change or create events.
   the link only on that click.
 - A calendar block follows the calendar: its name and time are changed there.
   If the event is moved, the block moves; if it is deleted, the block goes,
-  unless it already started. **Skip** on a block stays skipped.
+  unless it already started. **Skip** on a block stays skipped through later
+  reads of the calendar. If the block itself is removed and read again (its
+  calendar or the Calendars feature switched off and on, the account
+  reconnected, the event cancelled and restored, or the number of days filled
+  in lowered and raised), the meeting comes back as planned.
 - Calendars can double-book. Blocks that overlap are shown side by side, and
   each rings in turn.
 - Per calendar you choose whether its events ring or start quietly.
