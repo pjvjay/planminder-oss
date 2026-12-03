@@ -652,8 +652,11 @@ pub fn merge(state: &mut AppState, fetched: &[(String, Vec<RemoteEvent>)], local
                     }
                 }
                 None => {
-                    // An event that is already over is not filled in after the fact.
-                    if event.end <= local.now {
+                    // An event that is already over is not filled in after the
+                    // fact. Nor is one that began on an earlier day (an overnight
+                    // event first read after midnight): its block would be on
+                    // that day, over at its midnight, and marked missed at once.
+                    if event.end <= local.now || date < now_date {
                         continue;
                     }
                     state.blocks.push(Block {
@@ -1122,6 +1125,46 @@ mod tests {
         assert_eq!(by_event("in-progress").unwrap().start_min, 570);
         let overnight = by_event("overnight").unwrap();
         assert_eq!((overnight.date.as_str(), overnight.start_min, overnight.end_min), ("2026-11-24", 1380, 1440));
+    }
+
+    #[test]
+    fn an_event_that_began_on_an_earlier_day_is_not_filled_in() {
+        // 00:30 on the 25th. Both events began on the 24th and are still running.
+        let now = at(24, 30);
+        let fetched = vec![("microsoft:work".to_string(), vec![event("overnight", at(23, 0), at(25, 0)), event("night-shift", at(22, 0), at(30, 0))])];
+
+        // First seen now: a block for either would be on the day gone by,
+        // over at its midnight, and marked missed at once.
+        let mut state = state_with_work_calendar();
+        assert_eq!(merge(&mut state, &fetched, &local(now)), Summary::default());
+        assert!(state.blocks.is_empty());
+
+        // Seen before midnight, the block is there, and stays as it is afterwards.
+        let mut state = state_with_work_calendar();
+        merge(&mut state, &fetched, &local(at(21, 0)));
+        assert_eq!(state.blocks.len(), 2);
+        state.blocks[0].status = Status::Active;
+        let before = state.blocks.clone();
+        assert_eq!(merge(&mut state, &fetched, &local(now)), Summary::default());
+        assert_eq!(state.blocks, before);
+
+        // A change to such an event still reaches its block.
+        let mut renamed = fetched.clone();
+        renamed[0].1[1].title = "Night shift (renamed)".into();
+        assert_eq!(merge(&mut state, &renamed, &local(now)), Summary { added: 0, changed: 1, removed: 0 });
+        let night_shift = state.blocks.iter().find(|b| b.source_event.as_deref() == Some("night-shift")).unwrap();
+        assert_eq!((night_shift.title.as_str(), night_shift.date.as_str()), ("Night shift (renamed)", "2026-11-24"));
+
+        // An event of today that is still to come or under way, or one of a
+        // later day, is filled in as before.
+        let ahead = vec![(
+            "microsoft:work".to_string(),
+            vec![event("early", at(24, 15), at(25, 0)), event("later", at(33, 0), at(34, 0)), event("tomorrow", at(57, 0), at(58, 0))],
+        )];
+        let mut state = state_with_work_calendar();
+        assert_eq!(merge(&mut state, &ahead, &local(now)).added, 3);
+        let dates: Vec<_> = state.blocks.iter().map(|b| b.date.as_str()).collect();
+        assert_eq!(dates, ["2026-11-25", "2026-11-25", "2026-11-26"]);
     }
 
     #[test]
