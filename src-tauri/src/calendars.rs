@@ -415,7 +415,14 @@ fn graph_item(item: &Value) -> Option<Item> {
 /// Brings the stored calendars of `provider` in step with what the service
 /// lists. A new calendar is switched on only if it is the account's main one.
 /// A calendar that is gone is forgotten, with its blocks that have not started.
+///
+/// The list is asked for while the timetable is free to change. If the
+/// account was disconnected in the meantime, the list is not taken: it would
+/// list that account's calendars again, and the read would fill them in.
 pub fn apply_calendar_list(state: &mut AppState, provider: Provider, remote: &[RemoteCalendar], now_date: &str, now_min: u32) {
+    if !state.accounts.iter().any(|a| a.provider == provider) {
+        return;
+    }
     let gone: Vec<String> = state
         .calendars
         .iter()
@@ -598,12 +605,21 @@ pub fn block_id(key: &str, event_id: &str) -> String {
 /// `fetched` holds, per calendar key, every event the service returned for
 /// the sync window. A calendar that could not be fetched must be left out, so
 /// that a passing failure does not empty the timetable.
+///
+/// The events were fetched while the timetable was free to change. If
+/// Calendars, or one calendar, was switched off in the meantime, its meetings
+/// still to come were removed then, and no later read looks at a calendar
+/// that is off. So this one must not put them back: it leaves that calendar
+/// as it is.
 pub fn merge(state: &mut AppState, fetched: &[(String, Vec<RemoteEvent>)], local: &Local) -> Summary {
     let mut summary = Summary::default();
     let (now_date, now_min) = (local.place)(local.now);
+    if !state.settings.calendar_sync {
+        return summary;
+    }
 
     for (key, events) in fetched {
-        let Some(source) = state.calendars.iter().find(|c| &c.key == key).cloned() else {
+        let Some(source) = state.calendars.iter().find(|c| &c.key == key && c.enabled).cloned() else {
             continue;
         };
         let mut present: HashSet<String> = HashSet::new();
@@ -941,6 +957,10 @@ mod tests {
         }
     }
 
+    fn account(provider: Provider) -> crate::model::Account {
+        crate::model::Account { provider, email: String::new(), connected_at: 1, last_sync_at: None, last_error: None }
+    }
+
     fn event(id: &str, start: i64, end: i64) -> RemoteEvent {
         RemoteEvent { id: id.into(), title: format!("Event {id}"), start, end, join_url: None, location: String::new(), link: None, organizer: None }
     }
@@ -1092,6 +1112,93 @@ mod tests {
     }
 
     #[test]
+    fn a_read_under_way_does_not_put_back_what_was_switched_off_meanwhile() {
+        // A read takes a while: it notes which calendars of an account are
+        // on, asks the service, and only then fills the events in. This is
+        // what a read begun at 08:00 comes back with a minute later.
+        let fetched = vec![
+            ("microsoft:work".to_string(), vec![event("begun", at(7, 0), at(9, 0)), event("w", at(15, 0), at(16, 0))]),
+            ("microsoft:home".to_string(), vec![event("h", at(17, 0), at(18, 0))]),
+        ];
+        let filled = || {
+            let mut state = state_with_work_calendar();
+            state.calendars.push(source("microsoft:home", Provider::Microsoft));
+            merge(&mut state, &fetched, &local(at(7, 30)));
+            state
+        };
+        let events = |state: &AppState| -> Vec<String> { state.blocks.iter().filter_map(|b| b.source_event.clone()).collect() };
+        let mut late = fetched.clone();
+        late[0].1[0].title = "Begun (renamed)".into();
+        late[1].1[0].title = "Home (renamed)".into();
+
+        // Meanwhile the work calendar is unticked: its meeting still to come goes.
+        let mut state = filled();
+        state.calendars[0].enabled = false;
+        drop_upcoming(&mut state, "microsoft:work", "2026-11-24", 8 * 60);
+        assert_eq!(events(&state), ["begun", "h"]);
+
+        // The read does not bring it back. The account's other calendar is
+        // kept up as before; what is left of the one switched off is not.
+        assert_eq!(merge(&mut state, &late, &local(at(8, 1))), Summary { added: 0, changed: 1, removed: 0 });
+        assert_eq!(events(&state), ["begun", "h"]);
+        let titles: Vec<_> = state.blocks.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, ["Event begun", "Home (renamed)"]);
+
+        // Ticked again, the next read fills it in.
+        state.calendars[0].enabled = true;
+        assert_eq!(merge(&mut state, &fetched, &local(at(8, 2))).added, 1);
+        assert_eq!(events(&state), ["begun", "h", "w"]);
+
+        // While the Calendars feature is off, a read changes nothing at all,
+        // whatever it comes back with.
+        let mut state = filled();
+        state.settings.calendar_sync = false;
+        let before = state.blocks.clone();
+        let nothing = [("microsoft:work".to_string(), vec![]), ("microsoft:home".to_string(), vec![])];
+        assert_eq!(merge(&mut state, &nothing, &local(at(8, 1))), Summary::default());
+        assert_eq!(merge(&mut state, &late, &local(at(8, 1))), Summary::default());
+        assert_eq!(state.blocks, before);
+
+        // Switching it off removed the meetings still to come: a read that
+        // was under way then does not bring them back.
+        for key in ["microsoft:work", "microsoft:home"] {
+            drop_upcoming(&mut state, key, "2026-11-24", 8 * 60);
+        }
+        assert_eq!(merge(&mut state, &late, &local(at(8, 1))), Summary::default());
+        assert_eq!(events(&state), ["begun"]);
+
+        // Switched on again, the next read fills both in.
+        state.settings.calendar_sync = true;
+        assert_eq!(merge(&mut state, &fetched, &local(at(8, 2))).added, 2);
+        assert_eq!(events(&state), ["begun", "w", "h"]);
+    }
+
+    #[test]
+    fn a_calendar_list_that_arrives_after_its_account_was_disconnected_is_not_taken() {
+        // Two accounts are connected; the Google one stays connected throughout.
+        let mut state = AppState::default();
+        state.accounts.push(account(Provider::Microsoft));
+        state.accounts.push(account(Provider::Google));
+        let remote = [RemoteCalendar { id: "main".into(), name: "Calendar".into(), color: String::new(), primary: true }];
+        let fetched = [("microsoft:main".to_string(), vec![event("m", at(15, 0), at(16, 0))])];
+        apply_calendar_list(&mut state, Provider::Microsoft, &remote, "2026-11-24", 480);
+        assert_eq!(merge(&mut state, &fetched, &local(at(8, 0))).added, 1);
+
+        // The Microsoft account is disconnected while a read is asking the
+        // service for its calendars. The list that comes back is not taken ...
+        forget_account(&mut state, Provider::Microsoft, "2026-11-24", 480);
+        apply_calendar_list(&mut state, Provider::Microsoft, &remote, "2026-11-24", 480);
+        assert!(state.calendars.is_empty());
+        // ... so no calendar is left for that read's events to go to.
+        assert_eq!(merge(&mut state, &fetched, &local(at(8, 1))), Summary::default());
+        assert!(state.blocks.is_empty());
+
+        // The account that is still connected has its list taken as before.
+        apply_calendar_list(&mut state, Provider::Google, &remote, "2026-11-24", 480);
+        assert_eq!(state.calendars.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["google:main"]);
+    }
+
+    #[test]
     fn a_calendar_that_was_not_fetched_is_left_alone() {
         let mut state = state_with_work_calendar();
         state.calendars.push(source("google:home", Provider::Google));
@@ -1205,6 +1312,7 @@ mod tests {
     #[test]
     fn the_calendar_list_follows_the_account() {
         let mut state = AppState::default();
+        state.accounts.push(account(Provider::Microsoft));
         let remote = vec![
             RemoteCalendar { id: "main".into(), name: "Calendar".into(), color: "#112233".into(), primary: true },
             RemoteCalendar { id: "team".into(), name: "Team".into(), color: String::new(), primary: false },
@@ -1312,6 +1420,7 @@ mod tests {
         assert!(!is_holiday_calendar(Provider::Google, "team@group.calendar.google.com", "Team"));
 
         let mut state = AppState::default();
+        state.accounts.push(account(Provider::Microsoft));
         let remote = [
             RemoteCalendar { id: "main".into(), name: "Calendar".into(), color: String::new(), primary: true },
             RemoteCalendar { id: "hol".into(), name: "United States holidays".into(), color: String::new(), primary: false },
