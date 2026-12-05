@@ -1,0 +1,13 @@
+@layer components {
+  .buzz-keyboard-shortcut {
+    @apply text-body-sm;
+    display: inline-flex;
+    max-inline-size: 100%;
+    align-items: center;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-pill);
+    background: var(--surface-inset);
+    color: var(--text-subtle);
+    overflow-wrap: anywhere;
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "id": "buzz.m365-meeting-alerts",
+  "name": "M365 meeting alerts",
+  "apiVersion": 1,
+  "description": "Post Microsoft 365 calendar alerts from Power Automate into a channel, and join meetings from a card that also opens Wispr Flow.",
+  "discovery": { "category": "productivity", "tags": ["tasks"] },
+  "host": {
+    "commands": [
+      {
+        "id": "open-wispr-flow-macos",
+        "program": "open",
+        "args": ["wisprflow://"]
+      },
+      {
+        "id": "open-wispr-flow-windows",
+        "program": "cmd",
+        "args": ["/c", "start", "", "wisprflow://"]
+      }
+    ]
+  }
+}

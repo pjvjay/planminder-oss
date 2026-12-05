@@ -1,0 +1,48 @@
+{
+  "id": "buzz.codex",
+  "name": "Codex",
+  "apiVersion": 1,
+  "description": "Run local Codex coding agents in Buzz.",
+  "discovery": {
+    "category": "agents",
+    "tags": ["Essentials", "code", "coding-agents"]
+  },
+  "host": {
+    "mcp": true,
+    "networkOrigins": [
+      "https://releases.openai.com",
+      "https://chatgpt.com",
+      "https://persistent.oaistatic.com"
+    ],
+    "files": true,
+    "fileWrites": true,
+    "privateFolders": [
+      "codex-home",
+      "codex-login",
+      "codex-review-home",
+      "codex-review-state"
+    ],
+    "processes": [
+      {
+        "id": "read-protected",
+        "program": "buzz-agent-command",
+        "bundled": true,
+        "args": [
+          "--shell",
+          "case \"$1\" in \"~/\"*) set -- \"$HOME/${1:2}\";; esac; exec /usr/bin/base64 -i \"$1\"",
+          "buzz-read"
+        ]
+      },
+      {
+        "id": "codex",
+        "program": "codex",
+        "agentEnv": true,
+        "managed": {
+          "dir": "codex",
+          "entry": "bin/codex",
+          "envFolders": ["CODEX_HOME"]
+        }
+      }
+    ]
+  }
+}

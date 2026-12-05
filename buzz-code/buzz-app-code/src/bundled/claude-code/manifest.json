@@ -1,0 +1,61 @@
+{
+  "id": "buzz.claude-code",
+  "name": "Claude",
+  "apiVersion": 1,
+  "description": "Run local Claude coding agents in Buzz.",
+  "discovery": {
+    "category": "agents",
+    "tags": ["Essentials", "code", "coding-agents"]
+  },
+  "host": {
+    "networkOrigins": ["https://downloads.claude.ai"],
+    "files": true,
+    "processes": [
+      {
+        "id": "read-protected",
+        "program": "buzz-agent-command",
+        "bundled": true,
+        "args": [
+          "--shell",
+          "case \"$1\" in \"~/\"*) set -- \"$HOME/${1:2}\";; esac; exec /usr/bin/base64 -i \"$1\"",
+          "buzz-read"
+        ]
+      },
+      {
+        "id": "transcript-protected",
+        "program": "buzz-agent-command",
+        "bundled": true,
+        "args": [
+          "--shell",
+          "exec /usr/bin/python3 -IS -c \"$1\" \"$2\"",
+          "buzz-transcript"
+        ]
+      },
+      {
+        "id": "claude",
+        "agentEnv": true,
+        "program": "claude",
+        "managed": {
+          "dir": "claude-code",
+          "envPresence": ["ANTHROPIC_CUSTOM_HEADERS"]
+        }
+      },
+      {
+        "id": "claude-protected-arm64",
+        "program": "claude",
+        "artifact": {
+          "path": "~/Library/Application Support/Buzz/claude-code/2.1.305/claude",
+          "sha256": "ea3ea3c08d2a9634a4651e687fcf900d410c489bce2b00f22bd7352b91ba704f"
+        }
+      },
+      {
+        "id": "claude-protected-x64",
+        "program": "claude",
+        "artifact": {
+          "path": "~/Library/Application Support/Buzz/claude-code/2.1.305/claude",
+          "sha256": "af7ad8d6d8b1e49059988f6657d91bb8b9feac127bf8bec005c4c27d0093f153"
+        }
+      }
+    ]
+  }
+}
