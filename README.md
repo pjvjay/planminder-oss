@@ -62,9 +62,8 @@ Reading, Walk and so on). Pick any, or start empty; every item can be renamed,
 changed or removed later.
 
 Closing the planner window hides it. PlanMinder keeps running in the menu bar
-so that it can ring; quit it from the menu-bar icon. It does not start at
-login by itself: add it under System Settings → General → Login Items if you
-want that.
+so that it can ring; quit it from the menu-bar icon. To have it open when you
+log in, tick **Open PlanMinder when you log in** in Settings → Starting.
 
 ## Customising it
 
@@ -74,6 +73,7 @@ Everything is in **Settings**:
 |---|---|
 | Features | Calendars, Meetings on holidays, Places and travel time, Buzz status: each on or off |
 | Ringing | How early it rings, for how long, how often it rings again, how many unanswered rings make a block missed, the ringtone, quiet hours |
+| Starting | Whether PlanMinder opens when you log in (macOS, installed app only; changes at once, without Save) |
 | Week | Whether the week starts on Monday or Sunday, and which days are working days |
 | Calendars | How many days of meetings are filled in (1 to 60, 14 by default), how often calendars are read (every 5 to 60 minutes, 10 by default), and the sign-ins |
 | Meetings on holidays | How far ahead holidays and meetings are read (14 to 180 days, 60 by default) |
@@ -279,6 +279,7 @@ the status should change.
 | The plan, settings and remembered travel times | `planminder.db` (SQLite) in `~/Library/Application Support/io.github.pjvjay.planminder-oss/`, with a small `planminder.log` beside it |
 | Google client secret | keychain item `PlanMinder` / `google-client-secret`, put there by you |
 | Sign-in (refresh) tokens | keychain items `PlanMinder` / `google-refresh-token` and `microsoft-refresh-token`, written by the app |
+| Opening at login, when on | `~/Library/LaunchAgents/io.github.pjvjay.planminder-oss.plist`, which tells macOS to open the app at login; switching it off removes the file |
 | Access tokens, holidays and the coming weeks' meetings | memory only |
 
 Set `PLANMINDER_DATA_DIR` to keep the plan in another folder (handy for a test
@@ -296,6 +297,7 @@ copy beside your real one).
 | `src-tauri/src/model.rs`, `store.rs` | What is stored, the settings and their limits, and the SQLite reading and writing |
 | `src-tauri/src/buzz.rs` | Running the `buzz` command to set or clear the status, and explaining a failure |
 | `src-tauri/src/helper.rs`, `helper/helper.swift` | The app in front (to hand the keyboard back after a ring) and Apple Maps travel times |
+| `src-tauri/src/login.rs` | Opening at login: the launch agent file, written or removed |
 | `src-tauri/src/main.rs` | Windows, menu-bar icon, commands, the once-a-second loop |
 | `src/planner/` | The planner window (React) |
 | `src/ring/` | The ring window and its ringtone (made with Web Audio, no sound files) |

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import { parseTimeInput, toTimeInput } from "../lib/time";
-import type { AppView, Settings } from "../types";
+import type { AppView, LoginItem, Settings } from "../types";
 import { CalendarSettings } from "./CalendarSettings";
 import { Modal } from "./Dialogs";
 
@@ -29,6 +29,52 @@ function Feature(props: { checked: boolean; disabled?: boolean; title: string; h
         <span className="help">{props.help}</span>
       </span>
     </label>
+  );
+}
+
+/**
+ * Opening PlanMinder at login. It is not one of the saved settings: it is the
+ * Mac's own login list, so it changes at once and needs no Save.
+ */
+function OpenAtLogin() {
+  const [item, setItem] = useState<LoginItem | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    api.getLoginItem().then(
+      (found) => current && setItem(found),
+      (e) => current && setProblem(String(e)),
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  const change = async (on: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setItem(await api.setLoginItem(on));
+    } catch (e) {
+      setProblem(String(e));
+    }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <Feature
+        checked={item?.on ?? false}
+        disabled={!item?.available || busy}
+        title="Open PlanMinder when you log in"
+        help="PlanMinder can only ring while it is running. This changes at once, without Save. macOS may show a notice that a login item was added; you can also see it under System Settings → General → Login Items."
+        onChange={(on) => void change(on)}
+      />
+      {item?.note && <p className="help">{item.note}</p>}
+      {problem && <p className="problem">{problem}</p>}
+    </>
   );
 }
 
@@ -169,6 +215,9 @@ export function SettingsDialog(props: {
             </label>
           </div>
         )}
+
+        <h3>Starting</h3>
+        <OpenAtLogin />
 
         <h3>Week</h3>
         <label className="field narrow-select">
