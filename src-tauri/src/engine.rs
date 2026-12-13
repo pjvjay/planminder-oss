@@ -5,45 +5,108 @@
 //! `main.rs` calls [`tick`] once a second and carries out the [`Effect`]s.
 
 use crate::model::{AppState, Block, Status};
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{DateTime, Local, NaiveTime, Offset, TimeZone};
 use serde::{Deserialize, Serialize};
 
-/// "Now", in the three forms the scheduler needs.
+/// "Now", in the forms the scheduler needs.
+///
+/// Block times are what the clock on the wall shows on the block's date. On a
+/// day the clocks change that is not the time since midnight (09:00 is 10 hours
+/// after midnight when the clocks went back in the night), so the clock keeps
+/// the day's UTC offsets and turns clock times into instants through them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clock {
     /// Epoch seconds.
     pub now: i64,
-    /// Epoch seconds of today's local midnight.
+    /// Epoch seconds of the first moment of today (local 00:00).
     pub midnight: i64,
     /// Today's local date, `YYYY-MM-DD`.
     pub date: String,
+    /// Today's 00:00 read as if it were UTC: clock time `t` today is `day + t`.
+    day: i64,
+    /// The UTC offsets in force today and around it, as (from epoch seconds,
+    /// offset seconds), in order. The first holds from the start of time.
+    offsets: Vec<(i64, i64)>,
 }
 
 impl Clock {
     pub fn system() -> Clock {
-        let now = Local::now();
-        let naive_midnight = now.date_naive().and_hms_opt(0, 0, 0).expect("midnight exists");
-        // A day whose midnight does not exist (a clock change at 00:00) falls
-        // back to counting the seconds since midnight.
-        let midnight = Local
-            .from_local_datetime(&naive_midnight)
-            .earliest()
-            .map(|t| t.timestamp())
-            .unwrap_or_else(|| now.timestamp() - i64::from(now.time().num_seconds_from_midnight()));
-        Clock { now: now.timestamp(), midnight, date: now.format("%Y-%m-%d").to_string() }
+        Clock::in_zone(&Local::now())
+    }
+
+    /// The clock at `now`, in `now`'s time zone.
+    pub fn in_zone<Tz: TimeZone>(now: &DateTime<Tz>) -> Clock {
+        const HOUR: i64 = 3600;
+        let zone = now.timezone();
+        let offset_at = |t: i64| -> i64 {
+            let utc = DateTime::from_timestamp(t, 0).expect("a time near now").naive_utc();
+            zone.offset_from_utc_datetime(&utc).fix().local_minus_utc().into()
+        };
+        let date = now.date_naive();
+        let day = date.and_time(NaiveTime::MIN).and_utc().timestamp();
+        // Today's clock times all fall in this span, for any offset from -14 to +14 hours.
+        let (from, to) = (day - 16 * HOUR, day + 40 * HOUR);
+        let mut offsets = vec![(i64::MIN, offset_at(from))];
+        let mut t = from;
+        while t < to {
+            let (before, next) = (offsets.last().expect("one offset").1, t + HOUR);
+            let after = offset_at(next);
+            if after != before {
+                // The second the offset changes, somewhere in this hour.
+                let (mut lo, mut hi) = (t, next);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if offset_at(mid) == before {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                offsets.push((hi, after));
+            }
+            t = next;
+        }
+        let mut clock = Clock {
+            now: now.timestamp(),
+            midnight: 0,
+            date: date.format("%Y-%m-%d").to_string(),
+            day,
+            offsets,
+        };
+        clock.midnight = clock.instant(0);
+        clock
+    }
+
+    /// The first moment today's clock shows `minutes` after midnight or later.
+    /// A clock time that is skipped when the clocks go forward (02:30 when
+    /// they jump from 02:00 to 03:00) is the moment they jump; one that comes
+    /// twice when they go back is the first of the two.
+    fn instant(&self, minutes: u32) -> i64 {
+        let wall = self.day + i64::from(minutes) * 60;
+        self.offsets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(from, offset))| {
+                let until = self.offsets.get(i + 1).map_or(i64::MAX, |next| next.0);
+                let t = (wall - offset).max(from);
+                (t < until).then_some(t)
+            })
+            .min()
+            .expect("the last offset holds from then on")
     }
 
     fn start_of(&self, block: &Block) -> i64 {
-        self.midnight + i64::from(block.start_min) * 60
+        self.instant(block.start_min)
     }
 
     fn end_of(&self, block: &Block) -> i64 {
-        self.midnight + i64::from(block.end_min) * 60
+        self.instant(block.end_min)
     }
 
-    /// Minutes after local midnight.
+    /// The minute today's clock shows now, after local midnight.
     pub fn minute(&self) -> u32 {
-        ((self.now - self.midnight).max(0) / 60).min(24 * 60 - 1) as u32
+        let offset = self.offsets.iter().rev().find(|(from, _)| *from <= self.now).map_or(0, |o| o.1);
+        ((self.now + offset - self.day).max(0) / 60).min(24 * 60 - 1) as u32
     }
 }
 
@@ -246,7 +309,14 @@ pub fn tick(state: &mut AppState, rt: &mut Runtime, clock: &Clock) -> Vec<Effect
     if let Some(ring) = rt.ring.clone() {
         let block = ring.block_id.as_deref().and_then(|id| state.blocks.iter().find(|b| b.id == id));
         let still_valid = match ring.kind {
-            RingKind::Start => block.is_some_and(|b| b.status == Status::Planned && b.date == clock.date),
+            // A block moved to another time is planned again, so its times tell
+            // whether it is still the block this ring is for.
+            RingKind::Start => block.is_some_and(|b| {
+                b.status == Status::Planned
+                    && b.date == clock.date
+                    && ring.start_at == Some(clock.start_of(b))
+                    && ring.end_at == Some(clock.end_of(b))
+            }),
             RingKind::Test => true,
         };
         if !still_valid {
@@ -496,12 +566,16 @@ mod tests {
     use super::*;
     use crate::model::Activity;
 
+    /// 2027-01-15 00:00 at UTC-8, a day without a clock change.
     const MIDNIGHT: i64 = 1_800_000_000;
     const DATE: &str = "2027-01-15";
 
     /// A clock at `hh:mm:ss` on the test day.
     fn at(h: i64, m: i64, s: i64) -> Clock {
-        Clock { now: MIDNIGHT + h * 3600 + m * 60 + s, midnight: MIDNIGHT, date: DATE.into() }
+        let zone = chrono::FixedOffset::west_opt(8 * 3600).unwrap();
+        let clock = Clock::in_zone(&zone.timestamp_opt(MIDNIGHT + h * 3600 + m * 60 + s, 0).unwrap());
+        assert_eq!((clock.midnight, clock.date.as_str()), (MIDNIGHT, DATE), "a time on the test day");
+        clock
     }
 
     fn item(id: &str, name: &str, emoji: &str) -> Activity {
@@ -510,15 +584,20 @@ mod tests {
 
     /// One "Deep work" block from 09:00 to 10:00, and a Workout item.
     fn planned() -> (AppState, Runtime) {
+        planned_on(DATE, 9 * 60, 10 * 60)
+    }
+
+    /// One "Deep work" block on `date`, between these clock minutes, and a Workout item.
+    fn planned_on(date: &str, start_min: u32, end_min: u32) -> (AppState, Runtime) {
         let mut state = AppState::default();
         state.upsert_activity(item("deep-work", "Deep work", "🎯")).unwrap();
         state.upsert_activity(item("workout", "Workout", "🏋️")).unwrap();
         state
             .upsert_block(Block {
                 id: "b1".into(),
-                date: DATE.into(),
-                start_min: 9 * 60,
-                end_min: 10 * 60,
+                date: date.into(),
+                start_min,
+                end_min,
                 activity_id: Some("deep-work".into()),
                 ..Block::default()
             })
@@ -668,6 +747,55 @@ mod tests {
         tick(&mut state, &mut rt, &at(9, 0, 0));
         state.delete_block("b1");
         assert_eq!(tick(&mut state, &mut rt, &at(9, 0, 1)), vec![Effect::RingChanged]);
+    }
+
+    #[test]
+    fn moving_a_ringing_block_to_a_later_time_closes_the_ring_until_then() {
+        let (mut state, mut rt) = planned();
+        tick(&mut state, &mut rt, &at(9, 0, 0));
+        let mut block = state.blocks[0].clone();
+        (block.start_min, block.end_min) = (11 * 60, 12 * 60);
+        state.upsert_block(block).unwrap();
+        assert_eq!(tick(&mut state, &mut rt, &at(9, 0, 1)), vec![Effect::RingChanged]);
+        assert!(rt.ring.is_none());
+
+        // No repeats for the old time, and it is not missed before its new one.
+        for minute in 1..120 {
+            assert!(tick(&mut state, &mut rt, &at(9, minute, 0)).is_empty(), "09:00 + {minute} min");
+        }
+        assert_eq!(state.blocks[0].status, Status::Planned);
+
+        // At its new time it rings afresh, with its new times.
+        tick(&mut state, &mut rt, &at(11, 0, 0));
+        let ring = rt.ring.clone().expect("rings at 11:00");
+        assert_eq!((ring.start_at, ring.end_at), (Some(MIDNIGHT + 11 * 3600), Some(MIDNIGHT + 12 * 3600)));
+        assert_eq!(state.blocks[0].ring_count, 1);
+    }
+
+    #[test]
+    fn a_ringing_block_moved_to_a_time_already_due_rings_again_with_its_new_times() {
+        let (mut state, mut rt) = planned();
+        tick(&mut state, &mut rt, &at(9, 0, 0));
+        let first = rt.ring.as_ref().unwrap().id;
+        let mut block = state.blocks[0].clone();
+        (block.start_min, block.end_min) = (8 * 60 + 30, 9 * 60 + 30);
+        state.upsert_block(block).unwrap();
+        tick(&mut state, &mut rt, &at(9, 0, 5));
+        let ring = rt.ring.clone().expect("rings again");
+        assert_ne!(ring.id, first);
+        assert_eq!((ring.start_at, ring.end_at), (Some(MIDNIGHT + 8 * 3600 + 1800), Some(MIDNIGHT + 9 * 3600 + 1800)));
+    }
+
+    #[test]
+    fn editing_a_ringing_block_without_moving_it_keeps_the_ring() {
+        let (mut state, mut rt) = planned();
+        tick(&mut state, &mut rt, &at(9, 0, 0));
+        let id = rt.ring.as_ref().unwrap().id;
+        let mut block = state.blocks[0].clone();
+        block.note = "Chapter 3".into();
+        state.upsert_block(block).unwrap();
+        assert!(tick(&mut state, &mut rt, &at(9, 0, 1)).is_empty());
+        assert_eq!(rt.ring.as_ref().map(|r| r.id), Some(id));
     }
 
     #[test]
@@ -1038,6 +1166,161 @@ mod tests {
         buzz_finished(&mut rt, &at(9, 6, 1), None, Err("not paired".into()));
         block_action(&mut state, "b1", BlockAction::Done).unwrap();
         assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 7, 0))).is_empty());
+    }
+
+    /// A time zone with one summer-time period, given in UTC, so that the
+    /// clock-change tests do not depend on the zone of the computer.
+    #[derive(Clone, Copy, Debug)]
+    struct Zone {
+        winter: i32,
+        summer: i32,
+        /// Summer time runs from `starts` until `ends`.
+        starts: i64,
+        ends: i64,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct ZoneOffset(Zone, chrono::FixedOffset);
+
+    impl Offset for ZoneOffset {
+        fn fix(&self) -> chrono::FixedOffset {
+            self.1
+        }
+    }
+
+    impl TimeZone for Zone {
+        type Offset = ZoneOffset;
+
+        fn from_offset(offset: &ZoneOffset) -> Zone {
+            offset.0
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> ZoneOffset {
+            let summer = (self.starts..self.ends).contains(&utc.and_utc().timestamp());
+            ZoneOffset(*self, chrono::FixedOffset::east_opt(if summer { self.summer } else { self.winter }).unwrap())
+        }
+
+        fn offset_from_utc_date(&self, utc: &chrono::NaiveDate) -> ZoneOffset {
+            self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+        }
+
+        // The clock only asks for the offset of instants.
+        fn offset_from_local_date(&self, _: &chrono::NaiveDate) -> chrono::MappedLocalTime<ZoneOffset> {
+            unreachable!()
+        }
+
+        fn offset_from_local_datetime(&self, _: &chrono::NaiveDateTime) -> chrono::MappedLocalTime<ZoneOffset> {
+            unreachable!()
+        }
+    }
+
+    fn utc(instant: &str) -> i64 {
+        DateTime::parse_from_rfc3339(instant).unwrap().timestamp()
+    }
+
+    /// New York in 2026: 02:00 EST becomes 03:00 EDT on 8 March, 02:00 EDT becomes 01:00 EST on 1 November.
+    fn new_york() -> Zone {
+        Zone { winter: -5 * 3600, summer: -4 * 3600, starts: utc("2026-03-08T07:00:00Z"), ends: utc("2026-11-01T06:00:00Z") }
+    }
+
+    /// London in 2026: 01:00 GMT becomes 02:00 BST on 29 March, 02:00 BST becomes 01:00 GMT on 25 October.
+    fn london() -> Zone {
+        Zone { winter: 0, summer: 3600, starts: utc("2026-03-29T01:00:00Z"), ends: utc("2026-10-25T01:00:00Z") }
+    }
+
+    fn clock_in(zone: Zone, instant: &str) -> Clock {
+        Clock::in_zone(&zone.timestamp_opt(utc(instant), 0).unwrap())
+    }
+
+    #[test]
+    fn a_block_rings_at_its_clock_time_on_the_days_the_clocks_change() {
+        // 09:00 to 10:00 on each day, with the offset the clocks have then.
+        for (zone, date, nine, ten) in [
+            (new_york(), "2026-03-08", "2026-03-08T09:00:00-04:00", "2026-03-08T10:00:00-04:00"),
+            (new_york(), "2026-11-01", "2026-11-01T09:00:00-05:00", "2026-11-01T10:00:00-05:00"),
+            (london(), "2026-03-29", "2026-03-29T09:00:00+01:00", "2026-03-29T10:00:00+01:00"),
+            (london(), "2026-10-25", "2026-10-25T09:00:00+00:00", "2026-10-25T10:00:00+00:00"),
+        ] {
+            let (mut state, mut rt) = planned_on(date, 9 * 60, 10 * 60);
+            let (start, end) = (utc(nine), utc(ten));
+            let clock = |t: i64| Clock::in_zone(&zone.timestamp_opt(t, 0).unwrap());
+            assert_eq!((clock(start).date.as_str(), clock(start).minute()), (date, 9 * 60));
+
+            assert!(tick(&mut state, &mut rt, &clock(start - 1)).is_empty(), "{date}: rang before 09:00");
+            tick(&mut state, &mut rt, &clock(start));
+            let ring = rt.ring.clone().unwrap_or_else(|| panic!("{date}: no ring at 09:00"));
+            assert_eq!((ring.start_at, ring.end_at), (Some(start), Some(end)), "{date}");
+
+            respond(&mut state, &mut rt, &clock(start + 5), ring.id, Response::Answer);
+            tick(&mut state, &mut rt, &clock(end - 1));
+            assert_eq!(state.blocks[0].status, Status::Active, "{date}: over before 10:00");
+            tick(&mut state, &mut rt, &clock(end));
+            assert_eq!(state.blocks[0].status, Status::Done, "{date}");
+        }
+    }
+
+    #[test]
+    fn the_late_evening_the_skipped_hour_and_the_repeated_hour_follow_the_clock() {
+        let clock = |instant: &str| clock_in(new_york(), instant);
+
+        // The short day still has its 23:30.
+        let (mut state, mut rt) = planned_on("2026-03-08", 23 * 60 + 30, 24 * 60);
+        tick(&mut state, &mut rt, &clock("2026-03-08T23:30:00-04:00"));
+        let ring = rt.ring.clone().expect("23:30 rings");
+        assert_eq!(ring.end_at, Some(utc("2026-03-09T00:00:00-04:00")));
+
+        // 02:30 never shows that night: the block rings when the clocks jump to 03:00.
+        let (mut state, mut rt) = planned_on("2026-03-08", 2 * 60 + 30, 3 * 60 + 30);
+        assert!(tick(&mut state, &mut rt, &clock("2026-03-08T01:59:59-05:00")).is_empty());
+        tick(&mut state, &mut rt, &clock("2026-03-08T03:00:00-04:00"));
+        let ring = rt.ring.clone().expect("rings at the jump");
+        let expected = (Some(utc("2026-03-08T03:00:00-04:00")), Some(utc("2026-03-08T03:30:00-04:00")));
+        assert_eq!((ring.start_at, ring.end_at), expected);
+
+        // 01:00 to 02:00 comes twice in November: 01:30 to 02:30 starts at the
+        // first 01:30 and ends at 02:30, two hours on.
+        let (mut state, mut rt) = planned_on("2026-11-01", 90, 150);
+        tick(&mut state, &mut rt, &clock("2026-11-01T01:30:00-04:00"));
+        let ring = rt.ring.clone().expect("rings at the first 01:30");
+        let expected = (Some(utc("2026-11-01T01:30:00-04:00")), Some(utc("2026-11-01T02:30:00-05:00")));
+        assert_eq!((ring.start_at, ring.end_at), expected);
+        let second = clock("2026-11-01T01:30:00-05:00");
+        assert_eq!((second.minute(), second.midnight), (90, utc("2026-11-01T00:00:00-04:00")));
+    }
+
+    #[test]
+    fn the_clock_agrees_with_the_system_time_zone() {
+        // Every day of 2026 and 2027 near a change of this computer's UTC offset,
+        // and one ordinary day. Run with TZ=America/New_York (or another zone) to
+        // try others. The answers come from what the zone shows at each minute,
+        // not from chrono's clock-time-to-instant lookup, which (0.4.45, macOS)
+        // puts the second of a repeated time first.
+        use chrono::{NaiveDate, Timelike};
+        let local = |t: i64| Local.timestamp_opt(t, 0).unwrap().naive_local();
+        let offset = |t: i64| i64::from(Local.timestamp_opt(t, 0).unwrap().offset().fix().local_minus_utc());
+        let utc_day = |d: NaiveDate| d.and_time(NaiveTime::MIN).and_utc().timestamp();
+        let first = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        let days = first.iter_days().take(715).filter(|d| offset(utc_day(*d) - 14 * 3600) != offset(utc_day(*d) + 38 * 3600));
+        for day in [first].into_iter().chain(days) {
+            let noon = utc_day(day) + 12 * 3600;
+            let clock = Clock::in_zone(&Local.timestamp_opt(noon - offset(noon), 0).unwrap());
+            assert_eq!(clock.date, day.format("%Y-%m-%d").to_string());
+            // Each clock time today starts at the first minute that shows it or later.
+            let minutes: Vec<i64> = (utc_day(day) - 16 * 3600..utc_day(day) + 40 * 3600).step_by(60).collect();
+            let mut at = 0;
+            for clock_minutes in 0..=24 * 60 {
+                let wall = day.and_time(NaiveTime::MIN) + chrono::Duration::minutes(clock_minutes.into());
+                while local(minutes[at]) < wall {
+                    at += 1;
+                }
+                assert_eq!(clock.instant(clock_minutes), minutes[at], "{wall}");
+            }
+            for t in (clock.midnight..clock.instant(24 * 60)).step_by(300) {
+                let shown = local(t);
+                let clock = Clock::in_zone(&Local.timestamp_opt(t, 0).unwrap());
+                assert_eq!(clock.minute(), shown.hour() * 60 + shown.minute(), "{shown}");
+            }
+        }
     }
 
     #[test]
