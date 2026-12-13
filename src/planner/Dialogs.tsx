@@ -377,7 +377,7 @@ export function BlockDialog(props: {
           <p className="help">
             From {props.calendar ? `the calendar “${props.calendar.name}”` : "a calendar"}. Its name, time and place
             are changed in the calendar and follow here at the next sync.{" "}
-            {block.muted ? "It starts quietly, without a ring." : "It rings when it starts."}
+            {look.muted ? "It starts quietly, without a ring." : "It rings when it starts."}
           </p>
           {actions.length > 0 && (
             <div className="actions">

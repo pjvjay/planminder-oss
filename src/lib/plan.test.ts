@@ -221,7 +221,19 @@ describe("resolveBlock", () => {
     const oneOff = { ...block, activityId: null, title: "Dentist" } as Block;
     expect(resolveBlock(oneOff, [workout])).toMatchObject({ title: "Dentist", activity: null });
   });
+
+  it("starts quietly when its prepared item does, whatever the block itself holds", () => {
+    // The ring follows the item (AppState::resolve), so the label must too.
+    expect(resolveBlock({ ...block, muted: false }, [{ ...workout, muted: true }]).muted).toBe(true);
+    expect(resolveBlock({ ...block, muted: true }, [workout]).muted).toBe(false);
+  });
+
+  it("starts quietly as a one-off is set", () => {
+    const oneOff = { ...block, activityId: null, title: "Dentist", muted: true } as Block;
+    expect(resolveBlock(oneOff, [workout]).muted).toBe(true);
+  });
 });
+
 
 describe("small helpers", () => {
   it("snaps to the nearest step", () => {
