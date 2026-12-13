@@ -15,7 +15,6 @@ mod calendars;
 mod engine;
 mod helper;
 mod http;
-mod login;
 mod model;
 mod oauth;
 mod secrets;
@@ -1095,29 +1094,6 @@ fn show_planner(app: AppHandle) {
     show_main(&app);
 }
 
-/// The home folder and executable that opening at login works from.
-fn login_paths() -> Result<(PathBuf, PathBuf), String> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or("The home folder is not known.")?;
-    let exe = std::env::current_exe().map_err(|e| format!("Could not find PlanMinder's own program: {e}"))?;
-    Ok((PathBuf::from(home), exe))
-}
-
-/// Whether PlanMinder opens when the user logs in.
-#[tauri::command]
-fn get_login_item(app: AppHandle) -> Result<login::LoginItem, String> {
-    let (home, exe) = login_paths()?;
-    Ok(login::status(&home, &app.config().identifier, &exe))
-}
-
-/// Switches opening at login on or off.
-#[tauri::command]
-fn set_login_item(app: AppHandle, shared: State<Shared>, on: bool) -> Result<login::LoginItem, String> {
-    let (home, exe) = login_paths()?;
-    let item = login::set(&home, &app.config().identifier, &exe, on)?;
-    store::log(&shared.dir, &format!("open at login switched {}", if item.on { "on" } else { "off" }));
-    Ok(item)
-}
-
 fn data_dir(app: &tauri::App) -> PathBuf {
     // PLANMINDER_DATA_DIR keeps a second copy (a test run) away from the real plan.
     if let Some(dir) = std::env::var_os("PLANMINDER_DATA_DIR").filter(|d| !d.is_empty()) {
@@ -1210,8 +1186,6 @@ fn main() {
             beep,
             ring_ready,
             show_planner,
-            get_login_item,
-            set_login_item,
             connect_account,
             disconnect_account,
             save_calendar,
