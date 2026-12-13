@@ -177,6 +177,15 @@ export interface Meeting {
   organizer: string | null;
 }
 
+/** Whether PlanMinder opens when the user logs in (macOS). */
+export interface LoginItem {
+  on: boolean;
+  /** The switch can be used on this computer and this copy of the app. */
+  available: boolean;
+  /** Why it cannot be used, or what is unusual. */
+  note: string | null;
+}
+
 export interface AppView {
   activities: Activity[];
   blocks: Block[];
