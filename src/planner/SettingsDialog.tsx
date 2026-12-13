@@ -81,7 +81,8 @@ function OpenAtLogin() {
 export function SettingsDialog(props: {
   view: AppView;
   onClose: () => void;
-  onSave: (settings: Settings) => Promise<void>;
+  /** Saves the settings and says whether they were taken. */
+  onSave: (settings: Settings) => Promise<boolean>;
   onRefresh: () => Promise<void>;
 }) {
   const { runtime } = props.view;
@@ -107,8 +108,10 @@ export function SettingsDialog(props: {
     // meetings by "Keep it", not by this form: the copies this form opened
     // with must not overwrite them.
     const { googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays } = props.view.settings;
-    await props.onSave({ ...draft, googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays });
-    props.onClose();
+    // If the settings are refused the dialog stays open with what was typed; the error is shown.
+    if (await props.onSave({ ...draft, googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays })) {
+      props.onClose();
+    }
   };
 
   // The days in the order of the week as the user has it.

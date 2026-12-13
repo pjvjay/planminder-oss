@@ -147,10 +147,15 @@ export interface Resolved {
   emoji: string;
   color: string;
   note: string;
+  /** Starts without a ring. */
+  muted: boolean;
   activity: Activity | null;
 }
 
-/** How a block looks: from its prepared item if it has one, else its own fields. */
+/**
+ * How a block looks and rings: from its prepared item if it has one, else its
+ * own fields. The same rule as `AppState::resolve` in src-tauri/src/model.rs.
+ */
 export function resolveBlock(block: Block, activities: Activity[]): Resolved {
   const activity = block.activityId ? activities.find((a) => a.id === block.activityId) ?? null : null;
   if (activity) {
@@ -159,6 +164,7 @@ export function resolveBlock(block: Block, activities: Activity[]): Resolved {
       emoji: activity.emoji,
       color: activity.color,
       note: activity.note,
+      muted: activity.muted,
       activity,
     };
   }
@@ -167,6 +173,7 @@ export function resolveBlock(block: Block, activities: Activity[]): Resolved {
     emoji: block.emoji,
     color: block.color,
     note: block.note,
+    muted: block.muted,
     activity: null,
   };
 }

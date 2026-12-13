@@ -154,7 +154,7 @@ export function Timetable(props: Props) {
                   <div className="tt-block-meta">
                     {formatRange(block.startMin, block.endMin)}
                     {props.travelOn && where && ` · 📍 ${shortPlace(where)}`}
-                    {block.muted && " · starts quietly"}
+                    {look.muted && " · starts quietly"}
                   </div>
                   {!fromCalendar && (
                     <div

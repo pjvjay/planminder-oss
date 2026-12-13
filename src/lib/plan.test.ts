@@ -12,7 +12,7 @@ import {
   shortPlace,
   snap,
 } from "./plan";
-import { addDays, parseTimeInput, toDateKey, toTimeInput, weekDays } from "./time";
+import { addDays, followToday, parseTimeInput, toDateKey, toTimeInput, weekDays } from "./time";
 
 const slot = (startMin: number, endMin: number) => ({ startMin, endMin });
 
@@ -220,6 +220,33 @@ describe("resolveBlock", () => {
   it("uses the block's own fields for a one-off", () => {
     const oneOff = { ...block, activityId: null, title: "Dentist" } as Block;
     expect(resolveBlock(oneOff, [workout])).toMatchObject({ title: "Dentist", activity: null });
+  });
+
+  it("starts quietly when its prepared item does, whatever the block itself holds", () => {
+    // The ring follows the item (AppState::resolve), so the label must too.
+    expect(resolveBlock({ ...block, muted: false }, [{ ...workout, muted: true }]).muted).toBe(true);
+    expect(resolveBlock({ ...block, muted: true }, [workout]).muted).toBe(false);
+  });
+
+  it("starts quietly as a one-off is set", () => {
+    const oneOff = { ...block, activityId: null, title: "Dentist", muted: true } as Block;
+    expect(resolveBlock(oneOff, [workout]).muted).toBe(true);
+  });
+});
+
+describe("followToday", () => {
+  it("moves a planner that showed today on to the new today after midnight", () => {
+    expect(followToday("2026-12-03", "2026-12-03", "2026-12-04")).toBe("2026-12-04");
+  });
+
+  it("leaves a planner showing another day where it is", () => {
+    expect(followToday("2026-12-10", "2026-12-03", "2026-12-04")).toBe("2026-12-10");
+    expect(followToday("2026-12-01", "2026-12-03", "2026-12-04")).toBe("2026-12-01");
+  });
+
+  it("does nothing before today is first known or while it stays the same", () => {
+    expect(followToday("2026-12-03", null, "2026-12-04")).toBe("2026-12-03");
+    expect(followToday("2026-12-05", "2026-12-04", "2026-12-04")).toBe("2026-12-05");
   });
 });
 
