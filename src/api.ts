@@ -21,7 +21,6 @@ import type {
   RingResponse,
   RingView,
   Settings,
-  LoginItem,
 } from "./types";
 import { locationOf, realPlace } from "./lib/plan";
 import { addDays, minutesNow, toDateKey } from "./lib/time";
@@ -45,9 +44,6 @@ export interface Api {
   /** Tells the log that the ring window is up and whether its sound started. */
   ringReady(sound: string): Promise<void>;
   showPlanner(): Promise<void>;
-  /** Whether PlanMinder opens at login; switching takes effect at once, not with the Settings' Save. */
-  getLoginItem(): Promise<LoginItem>;
-  setLoginItem(on: boolean): Promise<LoginItem>;
   /**
    * Starts a sign-in in the browser with the user's own app registration.
    * It returns at once; `runtime.signingIn` and the accounts say how it went.
@@ -107,8 +103,6 @@ const appApi: Api = {
   beep: () => invoke("beep"),
   ringReady: (sound) => invoke("ring_ready", { sound }),
   showPlanner: () => invoke("show_planner"),
-  getLoginItem: () => invoke("get_login_item"),
-  setLoginItem: (on) => invoke("set_login_item", { on }),
   connectAccount: (provider, clientId, tenant) => invoke("connect_account", { provider, clientId, tenant }),
   disconnectAccount: (provider) => invoke("disconnect_account", { provider }),
   saveCalendar: (key, enabled, ring) => invoke("save_calendar", { key, enabled, ring }),
@@ -131,7 +125,6 @@ function previewApi(): Api {
   const params = new URLSearchParams(window.location.search);
   let activities: Activity[] = [];
   let blocks: Block[] = [];
-  let loginItem: LoginItem = { on: false, available: true, note: null };
   let settings: Settings = {
     // "?ready" skips the first-run choice of starter items.
     setUp: params.has("ready"),
@@ -401,13 +394,6 @@ function previewApi(): Api {
     async beep() {},
     async ringReady() {},
     async showPlanner() {},
-    async getLoginItem() {
-      return { ...loginItem };
-    },
-    async setLoginItem(on) {
-      loginItem = { ...loginItem, on };
-      return { ...loginItem };
-    },
     async connectAccount(provider, clientId) {
       if (!clientId.trim()) throw `Enter the ${provider === "google" ? "Google" : "Microsoft 365"} client ID first.`;
       sampleCalendars(provider);
