@@ -3,7 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { api, errorText, inApp } from "../api";
 import { blankBlock, drawSlot, placeBlock, resizeEnd, resolveBlock, type Slot } from "../lib/plan";
 import { holidaysOn, meetingsOnHolidays } from "../lib/holidays";
-import { addDays, formatDay, formatEpoch, formatMinutes, minutesNow, toDateKey, weekDays } from "../lib/time";
+import { addDays, followToday, formatDay, formatEpoch, formatMinutes, minutesNow, toDateKey, weekDays } from "../lib/time";
 import type { Activity, AppView, Block } from "../types";
 import { ActivityDialog, BlockDialog } from "./Dialogs";
 import { SettingsDialog } from "./SettingsDialog";
@@ -62,6 +62,17 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [refresh]);
+
+  // The app stays open in the menu bar for days: after midnight a planner that
+  // showed today moves on to the new today.
+  const seenToday = useRef<string | null>(null);
+  const runtimeToday = view?.runtime.today ?? null;
+  useEffect(() => {
+    if (runtimeToday === null) return;
+    const previous = seenToday.current;
+    seenToday.current = runtimeToday;
+    setDate((shown) => followToday(shown, previous, runtimeToday));
+  }, [runtimeToday]);
 
   useEffect(() => {
     if (!error) return;

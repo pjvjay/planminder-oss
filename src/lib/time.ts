@@ -87,3 +87,12 @@ export function toTimeInput(minutes: number): string {
   const m = Math.min(Math.max(minutes, 0), DAY_MINUTES - 1);
   return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 }
+
+/**
+ * The day to show once "today" has moved on (midnight passed while the app was
+ * open): a planner that showed the old today moves on with it; one showing
+ * another day stays where the user put it.
+ */
+export function followToday(shown: string, previousToday: string | null, today: string): string {
+  return previousToday !== null && shown === previousToday && today !== previousToday ? today : shown;
+}

@@ -12,7 +12,7 @@ import {
   shortPlace,
   snap,
 } from "./plan";
-import { addDays, parseTimeInput, toDateKey, toTimeInput, weekDays } from "./time";
+import { addDays, followToday, parseTimeInput, toDateKey, toTimeInput, weekDays } from "./time";
 
 const slot = (startMin: number, endMin: number) => ({ startMin, endMin });
 
@@ -234,6 +234,21 @@ describe("resolveBlock", () => {
   });
 });
 
+describe("followToday", () => {
+  it("moves a planner that showed today on to the new today after midnight", () => {
+    expect(followToday("2026-12-03", "2026-12-03", "2026-12-04")).toBe("2026-12-04");
+  });
+
+  it("leaves a planner showing another day where it is", () => {
+    expect(followToday("2026-12-10", "2026-12-03", "2026-12-04")).toBe("2026-12-10");
+    expect(followToday("2026-12-01", "2026-12-03", "2026-12-04")).toBe("2026-12-01");
+  });
+
+  it("does nothing before today is first known or while it stays the same", () => {
+    expect(followToday("2026-12-03", null, "2026-12-04")).toBe("2026-12-03");
+    expect(followToday("2026-12-05", "2026-12-04", "2026-12-04")).toBe("2026-12-05");
+  });
+});
 
 describe("small helpers", () => {
   it("snaps to the nearest step", () => {
