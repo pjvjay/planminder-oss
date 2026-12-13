@@ -84,17 +84,28 @@ export function App() {
   const latest = useRef({ dayBlocks, date });
   latest.current = { dayBlocks, date };
 
+  /** Runs a change, shows its error if it is refused, and says whether it was made. */
   const run = useCallback(
-    async (action: () => Promise<unknown>) => {
+    async (action: () => Promise<unknown>): Promise<boolean> => {
+      let made = true;
       try {
         await action();
       } catch (e) {
         setError(errorText(e));
+        made = false;
       }
       await refresh();
+      return made;
     },
     [refresh],
   );
+
+  /** A dialog closes once its change is made; if the change is refused it stays open with what was typed. */
+  const runAndClose = (action: () => Promise<unknown>) =>
+    run(action).then((made) => {
+      if (made) setDialog(null);
+      return made;
+    });
 
   const slotAt = (drag: Drag, x: number, y: number): Slot | null => {
     const grid = gridRef.current;
@@ -375,8 +386,8 @@ export function App() {
           activity={dialog.activity}
           travelOn={settings.travel}
           onClose={() => setDialog(null)}
-          onSave={(activity) => run(() => api.saveActivity(activity)).then(() => setDialog(null))}
-          onDelete={(id) => run(() => api.deleteActivity(id)).then(() => setDialog(null))}
+          onSave={(activity) => void runAndClose(() => api.saveActivity(activity))}
+          onDelete={(id) => void runAndClose(() => api.deleteActivity(id))}
         />
       )}
       {dialog?.kind === "block" && dialogBlock && (
@@ -391,10 +402,10 @@ export function App() {
           ringLeadMin={settings.ringLeadMin}
           onTravel={(minutes) => setTravel(dialogBlock.id, minutes)}
           onClose={() => setDialog(null)}
-          onSave={(block) => run(() => api.saveBlock(block)).then(() => setDialog(null))}
-          onDelete={() => run(() => api.deleteBlock(dialogBlock.id)).then(() => setDialog(null))}
+          onSave={(block) => void runAndClose(() => api.saveBlock(block))}
+          onDelete={() => void runAndClose(() => api.deleteBlock(dialogBlock.id))}
           onJoin={() => void run(() => api.openJoin(dialogBlock.id))}
-          onAction={(action) => run(() => api.blockAction(dialogBlock.id, action)).then(() => setDialog(null))}
+          onAction={(action) => void runAndClose(() => api.blockAction(dialogBlock.id, action))}
           onEditItem={(activity) => setDialog({ kind: "activity", activity })}
         />
       )}
