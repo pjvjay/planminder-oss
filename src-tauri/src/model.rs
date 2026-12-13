@@ -308,6 +308,11 @@ pub struct Settings {
     pub buzz: bool,
     /// Show the block's name in that status; otherwise it says "Busy".
     pub buzz_names: bool,
+    /// When a block rings, reminderbot (a Buzz identity of PlanMinder's own)
+    /// sends the user a direct message, which Buzz alerts them about.
+    pub buzz_alerts: bool,
+    /// The public key (hex) of that identity; its secret is in the keychain.
+    pub buzz_bot_pubkey: String,
 }
 
 impl Default for Settings {
@@ -340,6 +345,8 @@ impl Default for Settings {
             // Off until the user switches it on: a status is seen by others.
             buzz: false,
             buzz_names: true,
+            buzz_alerts: false,
+            buzz_bot_pubkey: String::new(),
         }
     }
 }
@@ -374,6 +381,8 @@ impl Settings {
             self.microsoft_tenant = "common".to_string();
         }
         self.home = clean_location(&self.home);
+        let pubkey = self.buzz_bot_pubkey.trim().to_lowercase();
+        self.buzz_bot_pubkey = if pubkey.len() == 64 && pubkey.bytes().all(|b| b.is_ascii_hexdigit()) { pubkey } else { String::new() };
         let mut kept: Vec<String> = Vec::new();
         for key in &self.kept_on_holidays {
             let key = key.trim();
@@ -857,7 +866,7 @@ mod tests {
         let settings = Settings::default();
         assert!(settings.calendar_sync && settings.holiday_check && settings.travel);
         // Nothing is shown to others until the user says so.
-        assert!(!settings.buzz && settings.buzz_names);
+        assert!(!settings.buzz && settings.buzz_names && !settings.buzz_alerts);
         assert!(!settings.set_up);
         assert_eq!(settings.working_days, vec![1, 2, 3, 4, 5]);
         assert!(AppState::default().activities.is_empty());

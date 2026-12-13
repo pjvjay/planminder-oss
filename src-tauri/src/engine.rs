@@ -215,6 +215,8 @@ pub enum Effect {
     /// Set the user's Buzz status to this, or clear it (`None`), then call
     /// [`buzz_finished`].
     BuzzStatus(Option<BuzzStatus>),
+    /// Send the user this alert as a Buzz direct message from reminderbot.
+    BuzzAlert(String),
 }
 
 #[derive(Default)]
@@ -394,6 +396,11 @@ pub fn tick(state: &mut AppState, rt: &mut Runtime, clock: &Clock) -> Vec<Effect
             }
             block.ring_count += 1;
             block.next_ring_at = None;
+            // The first ring of a block (again after "Running late"), not each repeat.
+            if state.settings.buzz_alerts && block.ring_count == 1 {
+                let start = clock.start_of(block);
+                fx.push(Effect::BuzzAlert(alert_text(&rules.emoji, &rules.title, block, clock.now >= start, travel, place.as_deref(), &rules.note)));
+            }
             rt.ring = Some(Ring {
                 id: ring_id,
                 kind: RingKind::Start,
@@ -471,6 +478,26 @@ fn buzz_request(state: &AppState, rt: &mut Runtime, clock: &Clock) -> Option<Opt
     rt.buzz.busy = true;
     rt.buzz.attempted = Some(wanted.clone());
     Some(wanted)
+}
+
+/// The Buzz alert for a block that starts ringing. It goes to the user only,
+/// so a calendar meeting keeps its title here.
+fn alert_text(emoji: &str, title: &str, block: &Block, started: bool, travel: Option<u32>, place: Option<&str>, note: &str) -> String {
+    let name = format!("{emoji} {}", title.trim()).trim().to_string();
+    let (from, until) = (clock_text(block.start_min), clock_text(block.end_min));
+    let mut text = match travel {
+        Some(minutes) => {
+            let to = place.map(|p| format!(" to {p}")).unwrap_or_default();
+            format!("Time to leave for {name}: about {minutes} min{to}. It starts at {from}.")
+        }
+        None if started => format!("{name} starts now ({from}–{until})."),
+        None => format!("{name} starts at {from} (until {until})."),
+    };
+    if !note.trim().is_empty() {
+        text.push('\n');
+        text.push_str(note.trim());
+    }
+    text
 }
 
 /// The answer to an [`Effect::BuzzStatus`] request.
@@ -1166,6 +1193,61 @@ mod tests {
         buzz_finished(&mut rt, &at(9, 6, 1), None, Err("not paired".into()));
         block_action(&mut state, "b1", BlockAction::Done).unwrap();
         assert!(buzz_effects(&tick(&mut state, &mut rt, &at(9, 7, 0))).is_empty());
+    }
+
+    fn alerts(fx: &[Effect]) -> Vec<String> {
+        fx.iter().filter_map(|e| if let Effect::BuzzAlert(text) = e { Some(text.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_ringing_block_sends_one_buzz_alert_and_again_after_running_late() {
+        let (mut state, mut rt) = planned();
+        state.settings.buzz_alerts = true;
+        state.activities.iter_mut().find(|a| a.id == "deep-work").unwrap().note = "Notes app open".into();
+        let fx = tick(&mut state, &mut rt, &at(9, 0, 0));
+        assert_eq!(alerts(&fx), ["🎯 Deep work starts now (09:00–10:00).\nNotes app open"]);
+        // The repeat after an unanswered ring is not alerted again.
+        tick(&mut state, &mut rt, &at(9, 0, 45));
+        assert!(alerts(&tick(&mut state, &mut rt, &at(9, 2, 45))).is_empty());
+        // "Running late" makes the next ring a first one.
+        let id = rt.ring.as_ref().unwrap().id;
+        respond(&mut state, &mut rt, &at(9, 2, 50), id, Response::Late { minutes: 5 });
+        assert_eq!(alerts(&tick(&mut state, &mut rt, &at(9, 7, 50))).len(), 1);
+    }
+
+    #[test]
+    fn alerts_say_when_and_where_and_stay_off_unless_asked() {
+        let (mut state, mut rt) = planned();
+        assert!(alerts(&tick(&mut state, &mut rt, &at(9, 0, 0))).is_empty());
+
+        let (mut state, mut rt) = planned();
+        state.settings.buzz_alerts = true;
+        state.settings.ring_lead_min = 5;
+        assert_eq!(alerts(&tick(&mut state, &mut rt, &at(8, 55, 0))), ["🎯 Deep work starts at 09:00 (until 10:00)."]);
+
+        let (mut state, mut rt) = planned();
+        state.settings.buzz_alerts = true;
+        state.blocks[0].location = "Library, 3 Park Lane".into();
+        state.blocks[0].travel_min = Some(25);
+        assert_eq!(
+            alerts(&tick(&mut state, &mut rt, &at(8, 35, 0))),
+            ["Time to leave for 🎯 Deep work: about 25 min to Library, 3 Park Lane. It starts at 09:00."]
+        );
+
+        // No ring, no alert: quiet hours and items that start quietly stay quiet.
+        let (mut state, mut rt) = planned();
+        state.settings.buzz_alerts = true;
+        state.settings.quiet_hours = true;
+        state.settings.quiet_start_min = 8 * 60;
+        state.settings.quiet_end_min = 10 * 60;
+        assert!(alerts(&tick(&mut state, &mut rt, &at(9, 0, 0))).is_empty());
+
+        // A meeting keeps its title: the alert goes to the user alone.
+        let mut state = AppState::default();
+        state.settings.buzz_alerts = true;
+        state.blocks.push(meeting("m1", 9 * 60, 9 * 60 + 30));
+        let mut rt = Runtime::default();
+        assert_eq!(alerts(&tick(&mut state, &mut rt, &at(9, 0, 0))), ["📅 Meeting m1 starts now (09:00–09:30)."]);
     }
 
     /// A time zone with one summer-time period, given in UTC, so that the

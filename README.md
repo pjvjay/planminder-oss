@@ -13,7 +13,7 @@ of your day starts.
    block is marked missed. When the ring closes, the keyboard goes back to the
    app you were in.
 
-Four more parts can each be switched on or off in Settings → **Features**:
+Five more parts can each be switched on or off in Settings → **Features**:
 
 - **Calendars.** Sign in to Google or Microsoft 365, and your meetings appear
   in the timetable and ring like any other block, with a button that opens the
@@ -26,6 +26,9 @@ Four more parts can each be switched on or off in Settings → **Features**:
 - **Buzz status.** While a block is in progress, your status in
   [Buzz](https://buzz.xyz) shows it ("🏋️ Workout until 18:00") and clears at
   its end. Off until you switch it on.
+- **Buzz alerts.** When a block rings, reminderbot also sends you a direct
+  message in Buzz, so Buzz alerts you on your computer and phone. Off until you
+  switch it on.
 
 PlanMinder never changes your calendars and never looks at your screen. The
 planner and rings send nothing anywhere; what the other parts send, and only
@@ -71,7 +74,7 @@ Everything is in **Settings**:
 
 | Section | What you can change |
 |---|---|
-| Features | Calendars, Meetings on holidays, Places and travel time, Buzz status: each on or off |
+| Features | Calendars, Meetings on holidays, Places and travel time, Buzz status, Buzz alerts: each on or off |
 | Ringing | How early it rings, for how long, how often it rings again, how many unanswered rings make a block missed, the ringtone, quiet hours |
 | Starting | Whether PlanMinder opens when you log in (macOS, installed app only; changes at once, without Save) |
 | Week | Whether the week starts on Monday or Sunday, and which days are working days |
@@ -269,6 +272,38 @@ not work (Buzz is not running, or the command is not paired), Settings → Buzz
 status says why, and PlanMinder tries again five minutes later or as soon as
 the status should change.
 
+## Buzz alerts
+
+Buzz never alerts you about a message signed with your own key, so an alert
+cannot come from the `buzz` command acting as you. It comes from a bot of its
+own instead, **reminderbot**, the way Buzz's example bots work:
+
+1. In Settings → **Buzz alerts**, press **Make reminderbot**. PlanMinder makes
+   a key pair with the Mac's `openssl`; the secret key goes into your keychain
+   (item `PlanMinder` / `buzz-bot-key`) and the public key is shown as an
+   `npub…`.
+2. Pair the `buzz` command with Buzz desktop (see "Buzz status" above) so
+   PlanMinder knows your key and your relay.
+3. Add reminderbot's `npub` as a member of your Buzz community. Only the
+   owner or an admin can: in Buzz desktop through the community's invite or
+   member settings, or on the relay's server with Buzz's own admin tool,
+   `buzz-admin add-member <npub>`. (A paired `buzz` command cannot do it:
+   Buzz desktop does not sign membership changes for local tools.)
+4. Press **Send a test alert**. A direct message from reminderbot should
+   arrive, and Buzz alerts you about it.
+
+From then on, when a block starts ringing (once per block, and again after
+**Running late**), reminderbot sends you "🎯 Deep work starts now
+(09:00–10:00).", or "Time to leave for …" for a block with travel time, with
+the item's note under it. Calendar meetings keep their titles here, because
+only you get the message. Quiet hours and items that start quietly send
+nothing, as they do not ring.
+
+reminderbot signs its messages through the `buzz` command, which gets the key
+in its environment for that one run (never on the command line). Removing it
+is removing its member entry in Buzz; deleting the keychain item makes
+PlanMinder make a new one next time.
+
 ## What leaves your Mac
 
 | Part | What is sent, and where |
@@ -277,11 +312,13 @@ the status should change.
 | Calendars | Your sign-in, to Google (`accounts.google.com`, `oauth2.googleapis.com`) or Microsoft (`login.microsoftonline.com`), and requests to read your calendars (`www.googleapis.com`, `graph.microsoft.com`). Event descriptions and guest lists are never requested |
 | Places and travel time, with Apple Maps on | The two places of each trip, and your home address if set, to Apple's maps service |
 | Buzz status | Your status (the block's emoji, name or "Busy", and its end time) to your Buzz community, through the `buzz` command. Calendar meeting titles never go |
+| Buzz alerts | A direct message to you from reminderbot, PlanMinder's own Buzz identity, when a block rings: its name, time, place and note, a meeting's title included. It is stored on your Buzz relay like any message |
 
 | What | Where it is kept |
 |---|---|
 | The plan, settings and remembered travel times | `planminder.db` (SQLite) in `~/Library/Application Support/io.github.pjvjay.planminder-oss/`, with a small `planminder.log` beside it |
 | Google client secret | keychain item `PlanMinder` / `google-client-secret`, put there by you |
+| reminderbot's key | keychain item `PlanMinder` / `buzz-bot-key`, made by the app; its public key is in the settings |
 | Sign-in (refresh) tokens | keychain items `PlanMinder` / `google-refresh-token` and `microsoft-refresh-token`, written by the app |
 | Opening at login, when on | `~/Library/LaunchAgents/io.github.pjvjay.planminder-oss.plist`, which tells macOS to open the app at login; switching it off removes the file |
 | Access tokens, holidays and the coming weeks' meetings | memory only |
@@ -293,13 +330,13 @@ copy beside your real one).
 
 | Path | What |
 |---|---|
-| `src-tauri/src/engine.rs` | When a block rings and what each answer does, pause and quiet hours, and what the Buzz status should say. No windows or clocks inside, so it is unit-tested |
+| `src-tauri/src/engine.rs` | When a block rings and what each answer does, pause and quiet hours, and what the Buzz status and alerts say. No windows or clocks inside, so it is unit-tested |
 | `src-tauri/src/oauth.rs` | Signing in to Google and Microsoft (browser, PKCE, tokens) |
 | `src-tauri/src/calendars.rs` | Reading calendars and events, merging them into the timetable, and the holidays and meetings of the coming weeks |
 | `src-tauri/src/travel.rs` | Which blocks need a trip, what is known about how long it takes, and the decision per block |
 | `src-tauri/src/http.rs`, `secrets.rs` | The one way out to the network (system `curl`) and the one way into the keychain |
 | `src-tauri/src/model.rs`, `store.rs` | What is stored, the settings and their limits, and the SQLite reading and writing |
-| `src-tauri/src/buzz.rs` | Running the `buzz` command to set or clear the status, and explaining a failure |
+| `src-tauri/src/buzz.rs` | Running the `buzz` command for the status and the alerts, reminderbot's key, and explaining a failure |
 | `src-tauri/src/helper.rs`, `helper/helper.swift` | The app in front (to hand the keyboard back after a ring) and Apple Maps travel times |
 | `src-tauri/src/login.rs` | Opening at login: the launch agent file, written or removed |
 | `src-tauri/src/main.rs` | Windows, menu-bar icon, commands, the once-a-second loop |

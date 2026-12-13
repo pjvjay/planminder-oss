@@ -1,6 +1,7 @@
 //! Secrets live in the macOS keychain, never in the database, the log or a
 //! window: the Google client secret (which the user puts there from
-//! Terminal), and the sign-in tokens this app receives.
+//! Terminal), the sign-in tokens this app receives, and the key of
+//! reminderbot, the Buzz identity PlanMinder alerts with, which this app makes.
 //!
 //! All access goes through `/usr/bin/security`, so the items stay readable
 //! after the app is rebuilt. A secret is written through that tool's standard
@@ -12,6 +13,8 @@ use std::process::{Command, Stdio};
 /// Every item uses this service name; the account name says which secret it is.
 pub const SERVICE: &str = "PlanMinder";
 pub const GOOGLE_CLIENT_SECRET: &str = "google-client-secret";
+/// reminderbot's secret key (hex), made by the app.
+pub const BUZZ_BOT_KEY: &str = "buzz-bot-key";
 
 pub trait Secrets: Send + Sync {
     /// Whether the item exists, without reading it.

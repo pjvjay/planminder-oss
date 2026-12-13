@@ -74,6 +74,20 @@ struct Shared {
     google_secret_seen: Arc<Mutex<Option<(Instant, bool)>>>,
     /// Holidays and meetings of the coming weeks, from the last sync.
     ahead: Arc<Mutex<calendars::Ahead>>,
+    /// Buzz alerts: the conversation used, and how the last one went.
+    buzz_alerts: Arc<Mutex<AlertState>>,
+}
+
+/// What is remembered about sending Buzz alerts while the app runs.
+#[derive(Default)]
+struct AlertState {
+    /// The direct-message channel, for (relay, the user's key).
+    dm: Option<(String, String, String)>,
+    /// The bot's name was set on this relay.
+    profile_on: Option<String>,
+    /// When the last alert went out, and why the last one failed.
+    sent_at: Option<i64>,
+    problem: Option<String>,
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -118,6 +132,11 @@ struct RuntimeView {
     buzz_showing: Option<String>,
     /// Why the Buzz status could not be set last time.
     buzz_problem: Option<String>,
+    /// reminderbot's public key, as an `npub…`, once it was made.
+    buzz_bot_npub: Option<String>,
+    /// When the last Buzz alert went out, and why the last one failed.
+    buzz_alert_sent_at: Option<i64>,
+    buzz_alert_problem: Option<String>,
     /// A sign-in that is waiting for the user in the browser.
     signing_in: Option<Provider>,
     /// Why the last sign-in did not work, and for which service.
@@ -165,6 +184,13 @@ fn carry_out(app: &AppHandle, shared: &Shared, effects: Vec<Effect>) {
             Effect::Save => save = true,
             Effect::RingChanged => ring_changed = true,
             Effect::BuzzStatus(wanted) => publish_buzz_status(app.clone(), shared.clone(), wanted),
+            Effect::BuzzAlert(text) => {
+                let (app, shared) = (app.clone(), shared.clone());
+                std::thread::spawn(move || {
+                    let _ = send_buzz_alert(&shared, &text);
+                    let _ = app.emit("state-changed", ());
+                });
+            }
             Effect::Notify { title, body } => {
                 store::log(&shared.dir, &format!("notification: {title}"));
                 notify(app, shared, &title, &body);
@@ -208,6 +234,95 @@ fn publish_buzz_status(app: AppHandle, shared: Shared, wanted: Option<engine::Bu
         }
         let _ = app.emit("state-changed", ());
     });
+}
+
+/// Sends `text` to the user as a direct message from reminderbot, the Buzz
+/// identity PlanMinder alerts with, on the relay the paired `buzz` command uses. The log says that
+/// it happened, not what it said.
+fn send_buzz_alert(shared: &Shared, text: &str) -> Result<(), String> {
+    let outcome = (|| {
+        let cli = buzz::cli_path()
+            .ok_or("The buzz command was not found. Install Buzz desktop from buzz.xyz; its command comes with it.")?;
+        let me = buzz::paired_account(&cli)?;
+        let secret = Keychain
+            .read(secrets::BUZZ_BOT_KEY)
+            .ok_or("reminderbot has not been made yet. Open Settings → Buzz alerts to make it.")?;
+        let bot = buzz::Identity::Bot { secret_hex: &secret, relay: &me.relay };
+        let (profile_on, cached) = {
+            let state = guard(&shared.buzz_alerts);
+            let cached = state.dm.clone().filter(|(relay, to, _)| *relay == me.relay && *to == me.pubkey).map(|(_, _, dm)| dm);
+            (state.profile_on.clone(), cached)
+        };
+        if profile_on.as_deref() != Some(me.relay.as_str()) {
+            buzz::set_bot_profile(&cli, &bot)?;
+            guard(&shared.buzz_alerts).profile_on = Some(me.relay.clone());
+        }
+        let dm = match cached {
+            Some(dm) => dm,
+            None => buzz::open_dm(&cli, &bot, &me.pubkey)?,
+        };
+        guard(&shared.buzz_alerts).dm = Some((me.relay.clone(), me.pubkey.clone(), dm.clone()));
+        buzz::send_message(&cli, &bot, &dm, text)
+    })();
+    {
+        let mut state = guard(&shared.buzz_alerts);
+        match &outcome {
+            Ok(()) => {
+                state.sent_at = Some(Clock::system().now);
+                state.problem = None;
+            }
+            Err(problem) => {
+                // The conversation may be gone; open it again next time.
+                state.dm = None;
+                state.problem = Some(problem.clone());
+            }
+        }
+    }
+    match &outcome {
+        Ok(()) => store::log(&shared.dir, "buzz alert sent"),
+        Err(problem) => store::log(&shared.dir, &format!("buzz alert not sent: {problem}")),
+    }
+    outcome
+}
+
+/// What the settings show about reminderbot, the Buzz identity for alerts.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuzzBotView {
+    pubkey: String,
+    npub: String,
+}
+
+/// reminderbot, the Buzz identity for alerts: made the first time it is asked for (the
+/// secret goes to the keychain, the public key to the settings), the same one
+/// after that.
+#[tauri::command(async)]
+fn buzz_bot_identity(app: AppHandle, shared: State<Shared>) -> Result<BuzzBotView, String> {
+    let known = shared.lock().state.settings.buzz_bot_pubkey.clone();
+    let pubkey = if !known.is_empty() && Keychain.has(secrets::BUZZ_BOT_KEY) {
+        known
+    } else {
+        let key = buzz::new_bot_key()?;
+        Keychain.write(secrets::BUZZ_BOT_KEY, &key.secret_hex)?;
+        store::log(&shared.dir, "made reminderbot, the Buzz identity for alerts");
+        let pubkey = key.pubkey_hex.clone();
+        change(&app, &shared, |state, _, _| {
+            state.settings.buzz_bot_pubkey = key.pubkey_hex.clone();
+            Ok(())
+        })?;
+        *guard(&shared.buzz_alerts) = AlertState::default();
+        pubkey
+    };
+    let npub = buzz::npub(&pubkey).ok_or("reminderbot's key could not be read.")?;
+    Ok(BuzzBotView { pubkey, npub })
+}
+
+/// Sends a test alert now, so the setup can be checked.
+#[tauri::command(async)]
+fn buzz_test_alert(app: AppHandle, shared: State<Shared>) -> Result<(), String> {
+    let outcome = send_buzz_alert(&shared, "🔔 A test alert from reminderbot. When a block of your day starts ringing, its alert arrives here like this.");
+    let _ = app.emit("state-changed", ());
+    outcome
 }
 
 /// Remembers which app the ring is about to interrupt.
@@ -443,6 +558,10 @@ fn get_state(shared: State<Shared>) -> AppView {
     let signing_in = *guard(&shared.signing_in);
     let sign_in_error = guard(&shared.sign_in_error).clone();
     let syncing = shared.syncing.try_lock().is_err();
+    let alerts = {
+        let state = guard(&shared.buzz_alerts);
+        AlertState { sent_at: state.sent_at, problem: state.problem.clone(), ..AlertState::default() }
+    };
     let inner = shared.lock();
     let minute_now = clock.minute();
     let running = inner
@@ -489,6 +608,9 @@ fn get_state(shared: State<Shared>) -> AppView {
                 .filter(|s| s.until > clock.now)
                 .map(|s| format!("{} {}", s.emoji, s.text).trim().to_string()),
             buzz_problem: inner.rt.buzz.problem.clone(),
+            buzz_bot_npub: buzz::npub(&settings.buzz_bot_pubkey),
+            buzz_alert_sent_at: alerts.sent_at,
+            buzz_alert_problem: alerts.problem.clone(),
             signing_in,
             sign_in_error,
             syncing,
@@ -1056,6 +1178,7 @@ fn main() {
                 looking_up_travel: Arc::new(Mutex::new(())),
                 google_secret_seen: Arc::new(Mutex::new(None)),
                 ahead: Arc::new(Mutex::new(calendars::Ahead::default())),
+                buzz_alerts: Arc::new(Mutex::new(AlertState::default())),
             };
             app.manage(shared.clone());
             build_tray(app, shared.clone())?;
@@ -1096,6 +1219,8 @@ fn main() {
             open_join,
             open_event,
             keep_on_holiday,
+            buzz_bot_identity,
+            buzz_test_alert,
             set_travel,
         ])
         .build(tauri::generate_context!())
