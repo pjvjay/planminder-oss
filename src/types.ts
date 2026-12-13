@@ -129,6 +129,10 @@ export interface Settings {
   buzz: boolean;
   /** Show the block's name in that status; otherwise it says "Busy". */
   buzzNames: boolean;
+  /** When a block rings, reminderbot (PlanMinder's Buzz identity) sends the user a direct message. */
+  buzzAlerts: boolean;
+  /** That identity's public key (hex), once it was made. Set by the app. */
+  buzzBotPubkey: string;
 }
 
 export interface RuntimeView {
@@ -146,6 +150,11 @@ export interface RuntimeView {
   buzzShowing: string | null;
   /** Why the Buzz status could not be set last time. */
   buzzProblem: string | null;
+  /** reminderbot's public key as an npub, once it was made. */
+  buzzBotNpub: string | null;
+  /** When the last Buzz alert went out (epoch seconds), and why the last one failed. */
+  buzzAlertSentAt: number | null;
+  buzzAlertProblem: string | null;
   /** A sign-in that is waiting for the user in the browser. */
   signingIn: Provider | null;
   /** Why the last sign-in did not work: [service, reason]. */
@@ -202,6 +211,12 @@ export interface AppView {
   /** Keys of the calendars that are holiday calendars. */
   holidayCalendars: string[];
   runtime: RuntimeView;
+}
+
+/** reminderbot, the Buzz identity PlanMinder alerts with. */
+export interface BuzzBot {
+  pubkey: string;
+  npub: string;
 }
 
 export type RingKind = "start" | "test";

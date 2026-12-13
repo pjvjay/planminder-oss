@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
-import { parseTimeInput, toTimeInput } from "../lib/time";
-import type { AppView, LoginItem, Settings } from "../types";
+import { api, errorText } from "../api";
+import { formatEpoch, parseTimeInput, toTimeInput } from "../lib/time";
+import type { AppView, BuzzBot, LoginItem, Settings } from "../types";
 import { CalendarSettings } from "./CalendarSettings";
 import { Modal } from "./Dialogs";
 
@@ -87,29 +87,60 @@ export function SettingsDialog(props: {
 }) {
   const { runtime } = props.view;
   const [draft, setDraft] = useState<Settings>(props.view.settings);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [bot, setBot] = useState<BuzzBot | null>(null);
+  const [alertNote, setAlertNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [alertBusy, setAlertBusy] = useState(false);
 
-  const copyPair = async () => {
+  const copy = async (what: string) => {
     try {
-      await navigator.clipboard.writeText(PAIR_BUZZ);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(what);
+      setCopied(what);
+      window.setTimeout(() => setCopied(null), 2000);
     } catch {
-      setCopied(false);
+      setCopied(null);
     }
   };
+
+  const makeBot = async () => {
+    setAlertNote(null);
+    try {
+      setBot(await api.buzzBotIdentity());
+      await props.onRefresh();
+    } catch (error) {
+      setAlertNote({ ok: false, text: errorText(error) });
+    }
+  };
+
+  const testAlert = async () => {
+    setAlertBusy(true);
+    setAlertNote(null);
+    try {
+      await api.buzzTestAlert();
+      setAlertNote({ ok: true, text: "Sent. Buzz should alert you with a message from reminderbot." });
+    } catch (error) {
+      setAlertNote({ ok: false, text: errorText(error) });
+    }
+    setAlertBusy(false);
+    await props.onRefresh();
+  };
+
+  // The identity, once made: from this session, or from the settings.
+  const botNpub = bot?.npub ?? runtime.buzzBotNpub;
+  const botHex = bot?.pubkey ?? (props.view.settings.buzzBotPubkey || null);
 
   const set = (patch: Partial<Settings>) => setDraft({ ...draft, ...patch });
   const number = (value: string, fallback: number) =>
     Number.isFinite(Number(value)) && value !== "" ? Number(value) : fallback;
 
   const save = async () => {
-    // The registration IDs are saved by the Connect buttons, and kept
-    // meetings by "Keep it", not by this form: the copies this form opened
-    // with must not overwrite them.
-    const { googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays } = props.view.settings;
+    // The registration IDs are saved by the Connect buttons, kept meetings by
+    // "Keep it", and the Buzz identity by its own button, not by this form:
+    // the copies this form opened with must not overwrite them.
+    const { googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays, buzzBotPubkey } = props.view.settings;
+    const next = { ...draft, googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays, buzzBotPubkey: bot?.pubkey ?? buzzBotPubkey };
     // If the settings are refused the dialog stays open with what was typed; the error is shown.
-    if (await props.onSave({ ...draft, googleClientId, microsoftClientId, microsoftTenant, keptOnHolidays })) {
+    if (await props.onSave(next)) {
       props.onClose();
     }
   };
@@ -154,6 +185,12 @@ export function SettingsDialog(props: {
           title="Buzz status"
           help="While a block is in progress, your Buzz status shows it, such as “🏋️ Workout until 18:00”, and clears at its end. Everyone in your Buzz community can see it."
           onChange={(buzz) => set({ buzz })}
+        />
+        <Feature
+          checked={draft.buzzAlerts}
+          title="Buzz alerts"
+          help="When a block rings, reminderbot sends you a direct message in Buzz, so Buzz alerts you on your computer and phone. Only you get it."
+          onChange={(buzzAlerts) => set({ buzzAlerts })}
         />
 
         <h3>Ringing</h3>
@@ -348,11 +385,71 @@ export function SettingsDialog(props: {
               </p>
               <div className="command">
                 <code>{PAIR_BUZZ}</code>
-                <button type="button" className="ghost-button" onClick={() => void copyPair()}>
-                  {copied ? "Copied" : "Copy"}
+                <button type="button" className="ghost-button" onClick={() => void copy(PAIR_BUZZ)}>
+                  {copied === PAIR_BUZZ ? "Copied" : "Copy"}
                 </button>
               </div>
               {runtime.buzzProblem && <p className="problem">{runtime.buzzProblem}</p>}
+            </div>
+          </>
+        )}
+
+        {draft.buzzAlerts && (
+          <>
+            <h3>Buzz alerts</h3>
+            <p className="help">
+              Buzz never alerts you about messages sent with your own key, so the alert comes from reminderbot, a Buzz
+              identity of PlanMinder's own. It sends you a direct message when a block starts ringing (once per block, and again after
+              Running late), with the block's name and time, including a meeting's title. Quiet hours and items that
+              start quietly send nothing.
+            </p>
+            <div className="permission">
+              {botNpub ? (
+                <>
+                  <p>
+                    <strong>reminderbot's key.</strong> Its secret half is in your keychain (item PlanMinder /
+                    buzz-bot-key) and never leaves this Mac; the buzz command signs its messages with it.
+                  </p>
+                  <div className="command">
+                    <code>{botNpub}</code>
+                    <button type="button" className="ghost-button" onClick={() => void copy(botNpub)}>
+                      {copied === botNpub ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  {botHex && (
+                    <div className="command">
+                      <code>{botHex}</code>
+                      <button type="button" className="ghost-button" onClick={() => void copy(botHex)}>
+                        {copied === botHex ? "Copied" : "Copy hex"}
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="actions">
+                  <button type="button" className="primary-button" onClick={() => void makeBot()}>
+                    Make reminderbot
+                  </button>
+                </div>
+              )}
+              <ol className="steps">
+                <li>Pair the buzz command with Buzz desktop (see Buzz status above, or run {PAIR_BUZZ} once).</li>
+                <li>
+                  Add reminderbot's key above as a member of your Buzz community. Only the community's owner or an
+                  admin can; on a closed relay this is its member list.
+                </li>
+                <li>Send a test alert. Buzz should then show a message from reminderbot.</li>
+              </ol>
+              <div className="actions">
+                <button type="button" className="ghost-button" disabled={!botNpub || alertBusy} onClick={() => void testAlert()}>
+                  {alertBusy ? "Sending…" : "Send a test alert"}
+                </button>
+              </div>
+              {alertNote && <p className={alertNote.ok ? "help" : "problem"}>{alertNote.text}</p>}
+              {!alertNote && runtime.buzzAlertProblem && <p className="problem">{runtime.buzzAlertProblem}</p>}
+              {!alertNote && !runtime.buzzAlertProblem && runtime.buzzAlertSentAt && (
+                <p className="help">Last alert sent at {formatEpoch(runtime.buzzAlertSentAt)}.</p>
+              )}
             </div>
           </>
         )}

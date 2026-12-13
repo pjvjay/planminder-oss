@@ -12,6 +12,7 @@ import type {
   AppView,
   Block,
   BlockAction,
+  BuzzBot,
   CalendarSource,
   Holiday,
   Leg,
@@ -66,6 +67,10 @@ export interface Api {
    * "no travel needed", null to go back to undecided.
    */
   setTravel(blockId: string, minutes: number | null): Promise<void>;
+  /** reminderbot, the Buzz identity for alerts, made the first time it is asked for. */
+  buzzBotIdentity(): Promise<BuzzBot>;
+  /** Sends a Buzz alert now, to check the setup. */
+  buzzTestAlert(): Promise<void>;
   /** Both return a function that stops listening. */
   onStateChanged(handler: () => void): () => void;
   onRingChanged(handler: (ring: RingView) => void): () => void;
@@ -112,6 +117,8 @@ const appApi: Api = {
   openEvent: (calendar, eventId) => invoke("open_event", { calendar, eventId }),
   keepOnHoliday: (calendar, eventId) => invoke("keep_on_holiday", { calendar, eventId }),
   setTravel: (blockId, minutes) => invoke("set_travel", { blockId, minutes }),
+  buzzBotIdentity: () => invoke("buzz_bot_identity"),
+  buzzTestAlert: () => invoke("buzz_test_alert"),
   onStateChanged: (handler) => subscribe<null>("state-changed", () => handler()),
   onRingChanged: (handler) => subscribe<RingView>("ring-changed", handler),
 };
@@ -153,6 +160,8 @@ function previewApi(): Api {
     travelLookup: true,
     buzz: false,
     buzzNames: true,
+    buzzAlerts: false,
+    buzzBotPubkey: "",
   };
   let calendars: CalendarSource[] = [];
   let holidays: Holiday[] = [];
@@ -321,6 +330,9 @@ function previewApi(): Api {
           buzzCli: false,
           buzzShowing: null,
           buzzProblem: settings.buzz ? "The buzz command only runs inside the PlanMinder app." : null,
+          buzzBotNpub: settings.buzzBotPubkey ? "npub1sampleonlyinthebrowserpreview0000000000000000000000000000" : null,
+          buzzAlertSentAt: null,
+          buzzAlertProblem: null,
           signingIn: null,
           signInError: null,
           syncing: false,
@@ -424,6 +436,16 @@ function previewApi(): Api {
     async setTravel(blockId, minutes) {
       blocks = blocks.map((b) => (b.id === blockId ? { ...b, travelMin: minutes } : b));
       changed();
+    },
+    async buzzBotIdentity() {
+      // Made up: a real key is only made inside the app.
+      const pubkey = "0".repeat(63) + "1";
+      settings = { ...settings, buzzBotPubkey: pubkey };
+      changed();
+      return { pubkey, npub: "npub1sampleonlyinthebrowserpreview0000000000000000000000000000" };
+    },
+    async buzzTestAlert() {
+      throw "Buzz alerts are only sent from inside the PlanMinder app.";
     },
     onStateChanged(handler) {
       listeners.add(handler);
