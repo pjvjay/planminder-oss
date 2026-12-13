@@ -197,7 +197,8 @@ impl Store {
         state.blocks = rows.collect::<Result<_, _>>().map_err(sql)?;
 
         // One row per setting; a setting this version does not know is ignored,
-        // and one the file lacks keeps its default.
+        // one the file lacks keeps its default, and so does one whose stored
+        // value does not fit it (see `settings_from`).
         let mut statement = self.conn.prepare("SELECT key, value FROM settings").map_err(sql)?;
         let rows = statement
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
@@ -209,7 +210,7 @@ impl Store {
                 fields.insert(key, value);
             }
         }
-        state.settings = serde_json::from_value::<Settings>(Value::Object(fields)).unwrap_or_default().normalized();
+        state.settings = settings_from(fields).normalized();
 
         let mut statement = self
             .conn
@@ -424,6 +425,24 @@ pub fn log(dir: &Path, message: &str) {
     }
 }
 
+/// The settings from their stored values, one setting at a time. A value that
+/// does not fit its setting (a number where a list belongs, say, written by
+/// another version or by hand) is left out, so that setting keeps its default
+/// and every other setting loads as stored. Reading them all at once would let
+/// one such value put every setting back to its default, and the next save
+/// would then write those defaults over what the user had chosen.
+fn settings_from(fields: serde_json::Map<String, Value>) -> Settings {
+    let mut kept = serde_json::Map::new();
+    for (key, value) in fields {
+        let mut trial = kept.clone();
+        trial.insert(key.clone(), value.clone());
+        if serde_json::from_value::<Settings>(Value::Object(trial)).is_ok() {
+            kept.insert(key, value);
+        }
+    }
+    serde_json::from_value(Value::Object(kept)).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +625,26 @@ mod tests {
         let settings = store.load().unwrap().settings;
         assert_eq!(settings.ring_seconds, 45);
         assert_eq!(settings.fill_days, 30);
+    }
+
+    #[test]
+    fn a_setting_whose_value_does_not_fit_keeps_its_default_and_the_others_load() {
+        let mut store = Store::in_memory().unwrap();
+        store.save(&planned_state()).unwrap();
+        store.conn.execute("UPDATE settings SET value = '\"loud\"' WHERE key = 'ringSeconds'", []).unwrap();
+        store.conn.execute("UPDATE settings SET value = '7' WHERE key = 'workingDays'", []).unwrap();
+        let state = store.load().unwrap();
+        assert_eq!(state.settings.ring_seconds, Settings::default().ring_seconds);
+        assert_eq!(state.settings.working_days, Settings::default().working_days);
+        // The rest are as the user left them, not the defaults.
+        assert!(state.settings.set_up);
+        assert!(state.settings.quiet_hours);
+        assert!(!state.settings.holiday_check);
+
+        // Saving again keeps them: nothing the user chose is lost.
+        store.save(&state).unwrap();
+        let again = store.load().unwrap().settings;
+        assert!(again.set_up && again.quiet_hours && !again.holiday_check);
     }
 
     #[test]
